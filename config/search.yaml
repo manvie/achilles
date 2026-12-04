@@ -1,0 +1,62 @@
+# What Achilles searches for. Edit freely: no code changes needed.
+
+# Free-text queries sent to keyword-search sources (Adzuna).
+queries:
+  - applied scientist
+  - machine learning engineer
+  - machine learning scientist
+  - nlp engineer
+  - data scientist
+  - ai engineer
+  - generative ai
+  - llm engineer
+  - ai lead
+  - head of ai
+
+# A title must match at least one of these (case-insensitive regex)...
+title_include:
+  - '\bapplied (ai|ml|scientist)'
+  - 'machine learning'
+  - '\bml\b'
+  - '\bmlops\b'
+  - '\bnlp\b'
+  - '\bllm'
+  - 'gen(erative)?[ -]?ai'
+  - '\bai\b'
+  - 'artificial intelligence'
+  - 'data scien'
+  - 'research (scientist|engineer)'
+  - 'deep learning'
+  - 'model risk'
+
+# ...and none of these.
+title_exclude:
+  - '\bintern(ship)?\b'
+  - '\bjunior\b'
+  - '\bgraduate\b'
+  - 'werkstudent'
+  - 'praktik'
+  - 'working student'
+  - '\bsales\b'
+  - 'account (executive|manager)'
+  - 'recruit'
+  - 'talent'
+  - 'marketing manager'
+  - '\bphd (student|candidate)\b'
+
+# Where. A job is kept if its location text matches any city/alias for an enabled country,
+# or if it says remote and the country is enabled.
+locations:
+  gb:
+    adzuna_where: [London, Manchester, Edinburgh, Glasgow, Cambridge, Bristol]
+    match: [london, manchester, edinburgh, glasgow, cambridge, bristol, oxford, leeds,
+            birmingham, reading, belfast, "united kingdom", '\buk\b', england, scotland]
+  nl:
+    adzuna_where: [Amsterdam]
+    match: [amsterdam, netherlands, nederland, rotterdam, utrecht, "the hague", "den haag"]
+  de:
+    adzuna_where: [Berlin, München]
+    match: [berlin, munich, münchen, muenchen, germany, deutschland]
+
+# Ignore postings older than this.
+max_age_days: 21

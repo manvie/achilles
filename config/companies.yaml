@@ -1,0 +1,22 @@
+# Target companies read straight from their applicant-tracking system's public job board.
+# ats: greenhouse | lever | lever_eu | ashby      slug: the board name in the company's careers URL
+#   greenhouse: boards.greenhouse.io/<slug>    lever: jobs.lever.co/<slug>    ashby: jobs.ashbyhq.com/<slug>
+#
+# Seed list, not yet verified: run `achilles validate-boards` and remove or fix any that fail.
+# A failing board is logged and skipped, never fatal.
+
+companies:
+  - {name: Anthropic,        ats: greenhouse, slug: anthropic}
+  - {name: Google DeepMind,  ats: greenhouse, slug: deepmind}
+  - {name: Monzo,            ats: greenhouse, slug: monzo}
+  - {name: GoCardless,       ats: greenhouse, slug: gocardless}
+  - {name: Deliveroo,        ats: greenhouse, slug: deliveroo}
+  - {name: Adyen,            ats: greenhouse, slug: adyen}
+  - {name: N26,              ats: greenhouse, slug: n26}
+  - {name: Spotify,          ats: lever,      slug: spotify}
+  - {name: Palantir,         ats: lever,      slug: palantir}
+  - {name: Mistral AI,       ats: lever,      slug: mistral}
+  - {name: ElevenLabs,       ats: ashby,      slug: elevenlabs}
+  - {name: Synthesia,        ats: ashby,      slug: synthesia}
+  - {name: Cohere,           ats: ashby,      slug: cohere}
+  - {name: DeepL,            ats: ashby,      slug: DeepL}
