@@ -1,0 +1,31 @@
+# Job-alert emails that Achilles reads from Gmail (read-only, via IMAP + an app password).
+# Set the alerts up on each site, delivered to your Gmail. For each sender:
+#   from:  sender addresses (Gmail search syntax; any of these)
+#   link:  regex for a job link in the email; group 1 = the job's id on that site
+#   url:   canonical job URL built from that id
+# Senders and link formats change; if a site's alerts stop producing jobs, forward one sample
+# email and update its entry.
+
+lookback_days: 2
+
+senders:
+  linkedin:
+    from: [jobalerts-noreply@linkedin.com, jobs-noreply@linkedin.com]
+    link: 'linkedin\.com/(?:comm/)?jobs/view/(\d+)'
+    url: 'https://www.linkedin.com/jobs/view/{id}'
+  indeed:
+    from: [alert@indeed.com, donotreply@match.indeed.com, alert@jobalert.indeed.com]
+    link: '[?&]jk=([0-9a-f]{10,})'
+    url: 'https://uk.indeed.com/viewjob?jk={id}'
+  glassdoor:
+    from: [noreply@glassdoor.com, alerts@glassdoor.com]
+    link: '[?&]jobListingId=(\d+)'
+    url: 'https://www.glassdoor.co.uk/job-listing/x.htm?jl={id}'
+  welcometothejungle:
+    from: [noreply@welcometothejungle.com, hello@welcometothejungle.com]
+    link: 'welcometothejungle\.com/[a-z-]+/companies/([\w-]+/jobs/[\w-]+)'
+    url: 'https://www.welcometothejungle.com/en/companies/{id}'
+  efinancialcareers:
+    from: [jobalerts@efinancialcareers.com, noreply@efinancialcareers.com]
+    link: 'efinancialcareers\.[\w.]+/jobs-[\w-]*?\.id(\d+)'
+    url: 'https://www.efinancialcareers.com/jobs-x.id{id}'

@@ -19,8 +19,12 @@ collect ──► filter ──► dedupe ──► sponsor_check ──► stor
    │           │          │                DE: EU Blue Card, no licence needed
    │           │          └─ same role across boards → one record
    │           └─ title include/exclude, target cities, max age
-   └─ Arbeitnow (visa-sponsorship feed) · Adzuna (optional) ·
-      Greenhouse / Lever / Ashby boards for target companies
+   └─ Company careers sites: Greenhouse · Lever · Ashby · Workday · SmartRecruiters ·
+      Workable · Personio · Recruitee  (config/companies.yaml)
+      Feeds: Arbeitnow (visa sponsorship) · Bundesagentur für Arbeit · HN "Who is hiring?" ·
+      Adzuna (opt-in) · public LinkedIn hiring posts via Brave Search (opt-in)
+      Job-alert emails via Gmail IMAP: LinkedIn · Indeed · Glassdoor · Welcome to the Jungle ·
+      eFinancialCareers (config/alerts.yaml)
 ```
 
 Design choices:
@@ -30,6 +34,20 @@ Design choices:
 - **"Unknown" is not "no".** If a sponsor register can't be fetched, jobs are marked `unknown`, never `not_listed`.
 - **Legal names ≠ trading names.** Sponsor matching normalises company names, then fuzzy-matches within the same first word.
 - **Config, not code.** Role queries, keywords, cities and target companies live in `config/*.yaml`.
+
+## Optional sources
+
+| Source | Turn on by creating these secrets |
+|---|---|
+| Job-alert emails | `GMAIL_USER` (your address), `GMAIL_APP_PASSWORD` (a Google app password) |
+| LinkedIn hiring posts | `BRAVE_API_KEY` (Brave Search API) |
+| Adzuna | deploy with `ENABLE_ADZUNA=1` once on a paid plan |
+
+Re-run `deploy/deploy.sh` after adding a secret. Switch a feed off with the env var
+`ACHILLES_DISABLE=bundesagentur,hackernews,linkedin_posts,email`.
+
+LinkedIn is never crawled. Jobs arrive through LinkedIn's own alert emails, and hiring posts
+through public search-engine results.
 
 ## Roadmap
 

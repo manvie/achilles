@@ -8,9 +8,20 @@ from achilles.config import SearchConfig
 from achilles.models import Job, norm, norm_company
 
 
-def title_ok(job: Job, cfg: SearchConfig) -> bool:
-    t = job.title or ""
+BOARD_SOURCES = {"greenhouse", "lever", "lever_eu", "ashby", "workday", "smartrecruiters",
+                 "workable", "personio", "recruitee"}
+
+
+def title_ok_text(title: str, cfg: SearchConfig) -> bool:
+    t = title or ""
     return any(p.search(t) for p in cfg.title_include) and not any(p.search(t) for p in cfg.title_exclude)
+
+
+def title_ok(job: Job, cfg: SearchConfig) -> bool:
+    if job.source == "linkedin_post":  # a post's "title" is the author's headline; look at the snippet too
+        text = f"{job.title} {job.description}"
+        return any(p.search(text) for p in cfg.title_include)
+    return title_ok_text(job.title, cfg)
 
 
 def location_ok(job: Job, cfg: SearchConfig) -> bool:
@@ -38,7 +49,7 @@ def keep(job: Job, cfg: SearchConfig) -> tuple[bool, str]:
 
 def dedupe(jobs: list[Job]) -> list[Job]:
     """Keep one job per fingerprint, preferring the company's own board (fullest description)."""
-    rank = lambda j: (j.source.split(":")[0] in ("greenhouse", "lever", "lever_eu", "ashby"),  # noqa: E731
+    rank = lambda j: (j.source.split(":")[0] in BOARD_SOURCES,  # noqa: E731
                       j.visa_advertised, len(j.description))
     best: dict[str, Job] = {}
     for job in jobs:

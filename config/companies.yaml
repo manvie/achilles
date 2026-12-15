@@ -1,6 +1,13 @@
 # Target companies read straight from their applicant-tracking system's public job board.
-# ats: greenhouse | lever | lever_eu | ashby      slug: the board name in the company's careers URL
-#   greenhouse: boards.greenhouse.io/<slug>    lever: jobs.lever.co/<slug>    ashby: jobs.ashbyhq.com/<slug>
+# How to add a company: open its careers page, click into one job, and look at the address bar.
+#   boards.greenhouse.io/<slug> or job-boards.greenhouse.io/<slug>  -> {ats: greenhouse, slug: <slug>}
+#   jobs.lever.co/<slug>  (jobs.eu.lever.co -> lever_eu)            -> {ats: lever, slug: <slug>}
+#   jobs.ashbyhq.com/<slug>                                          -> {ats: ashby, slug: <slug>}
+#   jobs.smartrecruiters.com/<slug>/...                              -> {ats: smartrecruiters, slug: <slug>}
+#   apply.workable.com/<slug>/...                                    -> {ats: workable, slug: <slug>}
+#   <slug>.jobs.personio.de (or .com)                                -> {ats: personio, slug: <slug>}
+#   <slug>.recruitee.com                                             -> {ats: recruitee, slug: <slug>}
+#   <tenant>.wdN.myworkdayjobs.com/en-US/<Site>  (most banks)        -> {ats: workday, url: <that careers URL>}
 #
 # Seed list, not yet verified: run `achilles validate-boards` and remove or fix any that fail.
 # A failing board is logged and skipped, never fatal.
@@ -20,3 +27,10 @@ companies:
   - {name: Synthesia,        ats: ashby,      slug: synthesia}
   - {name: Cohere,           ats: ashby,      slug: cohere}
   - {name: DeepL,            ats: ashby,      slug: DeepL}
+
+  # Workday (paste the careers-site URL; banks and asset managers mostly live here)
+  - {name: NVIDIA,           ats: workday,    url: "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite"}
+  - {name: Adobe,            ats: workday,    url: "https://adobe.wd5.myworkdayjobs.com/external_experienced"}
+  - {name: Salesforce,       ats: workday,    url: "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site"}
+  # Personio (common with German companies)
+  - {name: Celonis,          ats: personio,   slug: celonis}

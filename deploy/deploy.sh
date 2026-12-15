@@ -24,15 +24,23 @@ for ROLE in roles/secretmanager.secretAccessor roles/cloudsql.client roles/run.i
     --role="$ROLE" --condition=None --quiet >/dev/null
 done
 
-# 2. Build from source and deploy the job.
+# 2. Secrets: required ones, plus optional ones only if you've created them.
+SECRETS="DB_PASSWORD=ACHILLES_DB_PASSWORD:latest,ADZUNA_APP_ID=ADZUNA_APP_ID:latest,ADZUNA_APP_KEY=ADZUNA_APP_KEY:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest"
+for OPT in GMAIL_USER GMAIL_APP_PASSWORD BRAVE_API_KEY; do
+  if gcloud secrets describe "$OPT" >/dev/null 2>&1; then
+    SECRETS="$SECRETS,$OPT=$OPT:latest"; echo "Optional secret found: $OPT"
+  fi
+done
+
+# 3. Build from source and deploy the job.
 gcloud run jobs deploy "$JOB" --source . --region "$REGION" --quiet \
   --service-account "$SA" \
   --set-cloudsql-instances "$CONN" \
   --set-env-vars "INSTANCE_CONNECTION_NAME=$CONN,DB_NAME=achilles,DB_USER=achilles,ACHILLES_ENABLE_ADZUNA=$ENABLE_ADZUNA" \
-  --set-secrets "DB_PASSWORD=ACHILLES_DB_PASSWORD:latest,ADZUNA_APP_ID=ADZUNA_APP_ID:latest,ADZUNA_APP_KEY=ADZUNA_APP_KEY:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest" \
+  --set-secrets "$SECRETS" \
   --task-timeout 30m --max-retries 1 --memory 1Gi
 
-# 3. Run it every day.
+# 4. Run it every day.
 URI="https://run.googleapis.com/v2/projects/${PROJECT}/locations/${REGION}/jobs/${JOB}:run"
 if gcloud scheduler jobs describe "${JOB}-trigger" --location "$REGION" >/dev/null 2>&1; then
   ACTION=update

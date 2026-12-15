@@ -19,7 +19,7 @@ from langgraph.graph import END, START, StateGraph
 from achilles import filters, sponsors
 from achilles.config import SearchConfig, env, load_companies
 from achilles.models import Job
-from achilles.sources import adzuna, arbeitnow, ats
+from achilles.sources import adzuna, arbeitnow, ats, boards, email_alerts, feeds
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +35,18 @@ class State(TypedDict, total=False):
 def _client() -> httpx.Client:
     return httpx.Client(timeout=30, follow_redirects=True,
                         headers={"User-Agent": "achilles-job-search/0.1 (personal project)"})
+
+
+def fetch_company(client: httpx.Client, company: dict, cfg: SearchConfig) -> list[Job]:
+    """Dispatch one companies.yaml entry to the right careers-site reader."""
+    kind = company["ats"]
+    if kind in ats.PARSERS:
+        return ats.fetch_board(client, company)
+    if kind == "workday":
+        return boards.fetch_workday(client, company, title_ok=lambda t: filters.title_ok_text(t, cfg))
+    if kind in boards.FETCHERS:
+        return boards.FETCHERS[kind](client, company)
+    raise ValueError(f"unknown ats '{kind}' for {company.get('name')}")
 
 
 def collect(state: State) -> State:
@@ -59,7 +71,21 @@ def collect(state: State) -> State:
                                                app_key=env("ADZUNA_APP_KEY"),
                                                max_calls=int(env("ADZUNA_MAX_CALLS", "60"))))
         for company in load_companies():
-            run(f"{company['ats']}:{company['slug']}", lambda c=company: ats.fetch_board(client, c))
+            key = f"{company['ats']}:{company.get('slug') or company.get('url')}"
+            run(key, lambda c=company: fetch_company(client, c, cfg))
+
+        # public feeds (on unless switched off with ACHILLES_DISABLE=bundesagentur,hackernews,...)
+        disabled = set((env("ACHILLES_DISABLE") or "").split(","))
+        if "bundesagentur" not in disabled:
+            run("bundesagentur", lambda: feeds.fetch_bundesagentur(client, cfg))
+        if "hackernews" not in disabled:
+            run("hackernews", lambda: feeds.fetch_hackernews(client, cfg))
+        if env("BRAVE_API_KEY") and "linkedin_posts" not in disabled:
+            run("linkedin_posts", lambda: feeds.fetch_linkedin_posts(client, api_key=env("BRAVE_API_KEY")))
+
+    # job-alert emails (LinkedIn, Indeed, Glassdoor, WTTJ, eFinancialCareers)
+    if env("GMAIL_USER") and env("GMAIL_APP_PASSWORD") and "email" not in set((env("ACHILLES_DISABLE") or "").split(",")):
+        run("email_alerts", lambda: email_alerts.fetch(env("GMAIL_USER"), env("GMAIL_APP_PASSWORD").replace(" ", "")))
 
     return {"jobs": jobs, "errors": errors,
             "stats": {"collected": len(jobs), "per_source": per_source}}

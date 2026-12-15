@@ -117,6 +117,9 @@ def test_register_parsers():
 
 def test_graph_dry_run(monkeypatch):
     from achilles import graph
+    monkeypatch.setenv("ACHILLES_DISABLE", "bundesagentur,hackernews")
+    monkeypatch.delenv("GMAIL_USER", raising=False)
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
     monkeypatch.setattr(graph.arbeitnow, "fetch", lambda client: [
         job(source="arbeitnow", company="Peec AI", location="Berlin", country="de", visa_advertised=True),
         job(source="arbeitnow", title="Sales Lead", external_id="2"),

@@ -34,16 +34,17 @@ def main(argv: list[str] | None = None) -> None:
                       f"{row['location']} | {row['url']}")
 
     elif args.cmd == "validate-boards":
-        from achilles.config import load_companies
-        from achilles.graph import _client
-        from achilles.sources import ats
+        from achilles.config import SearchConfig, load_companies
+        from achilles.graph import _client, fetch_company
+        cfg = SearchConfig.load()
         with _client() as client:
             for c in load_companies():
+                name = c.get("slug") or c.get("url")
                 try:
-                    n = len(ats.fetch_board(client, c))
-                    print(f"OK    {c['ats']:<10} {c['slug']:<20} {n} open roles")
+                    n = len(fetch_company(client, c, cfg))
+                    print(f"OK    {c['ats']:<15} {name:<45} {n} roles")
                 except Exception as exc:
-                    print(f"FAIL  {c['ats']:<10} {c['slug']:<20} {str(exc)[:80]}")
+                    print(f"FAIL  {c['ats']:<15} {name:<45} {str(exc)[:80]}")
 
 
 if __name__ == "__main__":
