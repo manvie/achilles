@@ -14,7 +14,6 @@
 
 companies:
   - {name: Anthropic,        ats: greenhouse, slug: anthropic}
-  - {name: Google DeepMind,  ats: greenhouse, slug: deepmind}
   - {name: Monzo,            ats: greenhouse, slug: monzo}
   - {name: GoCardless,       ats: greenhouse, slug: gocardless}
   - {name: Deliveroo,        ats: greenhouse, slug: deliveroo}
@@ -32,5 +31,5 @@ companies:
   - {name: NVIDIA,           ats: workday,    url: "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite"}
   - {name: Adobe,            ats: workday,    url: "https://adobe.wd5.myworkdayjobs.com/external_experienced"}
   - {name: Salesforce,       ats: workday,    url: "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site"}
-  # Personio (common with German companies)
-  - {name: Celonis,          ats: personio,   slug: celonis}
+
+# Removed after validate-boards (Dec 2026): Google DeepMind (greenhouse:deepmind 404), Celonis (personio:celonis 404).

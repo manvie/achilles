@@ -9,6 +9,7 @@ import logging
 
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per HTTP request is too noisy
     p = argparse.ArgumentParser(prog="achilles")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="collect, filter, dedupe, sponsor-check and store today's jobs")
