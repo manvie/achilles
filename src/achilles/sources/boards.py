@@ -69,7 +69,7 @@ def parse_workday_detail(detail: dict, company: str, host: str, site: str, listi
     )
 
 
-def fetch_workday(client: httpx.Client, company: dict, *, title_ok=lambda t: True,
+def fetch_workday(client: httpx.Client, company: dict, *, title_ok=lambda t: True, location_ok=lambda l: True,
                   searches: list[str] = WORKDAY_SEARCHES, max_pages: int = 3) -> list[Job]:
     host, tenant, site = workday_parts(company["url"])
     base = f"https://{host}/wday/cxs/{tenant}/{site}"
@@ -81,12 +81,13 @@ def fetch_workday(client: httpx.Client, company: dict, *, title_ok=lambda t: Tru
             resp.raise_for_status()
             batch = parse_workday_list(resp.json())
             for item in batch:
-                if item.get("externalPath") and title_ok(item.get("title", "")):
+                if (item.get("externalPath") and title_ok(item.get("title", ""))
+                        and location_ok(item.get("locationsText", ""))):
                     seen.setdefault(item["externalPath"], item)
             if len(batch) < 20:
                 break
     jobs = []
-    for path, listing in seen.items():  # details only for relevant titles: location + full description
+    for path, listing in seen.items():  # details only for relevant titles and places
         resp = client.get(f"{base}{path}")
         if resp.status_code == 200:
             jobs.append(parse_workday_detail(resp.json(), company["name"], host, site, listing))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 from achilles.config import SearchConfig
@@ -22,6 +23,15 @@ def title_ok(job: Job, cfg: SearchConfig) -> bool:
         text = f"{job.title} {job.description}"
         return any(p.search(text) for p in cfg.title_include)
     return title_ok_text(job.title, cfg)
+
+
+def location_text_ok(text: str, cfg: SearchConfig) -> bool:
+    """For a bare location string from a listing page. Unclear cases ("2 Locations", blank) pass,
+    so the full posting can decide."""
+    t = text or ""
+    if not t.strip() or re.search(r"\d+\s+locations|remote", t, re.I):
+        return True
+    return any(p.search(t) for pats in cfg.location_patterns.values() for p in pats)
 
 
 def location_ok(job: Job, cfg: SearchConfig) -> bool:

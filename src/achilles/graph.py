@@ -43,7 +43,8 @@ def fetch_company(client: httpx.Client, company: dict, cfg: SearchConfig) -> lis
     if kind in ats.PARSERS:
         return ats.fetch_board(client, company)
     if kind == "workday":
-        return boards.fetch_workday(client, company, title_ok=lambda t: filters.title_ok_text(t, cfg))
+        return boards.fetch_workday(client, company, title_ok=lambda t: filters.title_ok_text(t, cfg),
+                                    location_ok=lambda l: filters.location_text_ok(l, cfg))
     if kind in boards.FETCHERS:
         return boards.FETCHERS[kind](client, company)
     raise ValueError(f"unknown ats '{kind}' for {company.get('name')}")

@@ -95,3 +95,12 @@ def test_email_alert_indeed_tracking_link():
     spec = email_alerts.load_alert_config()["senders"]["indeed"]
     [j] = email_alerts.parse_alert_html(html, "indeed", spec)
     assert j.external_id == "abc123def4567890" and j.title == "NLP Engineer"
+
+
+def test_location_text_prefilter():
+    from achilles import filters
+    assert filters.location_text_ok("London", CFG)
+    assert filters.location_text_ok("3 Locations", CFG)
+    assert filters.location_text_ok("", CFG)
+    assert not filters.location_text_ok("California - San Francisco", CFG)
+    assert not filters.location_text_ok("Italy - Milan", CFG)
