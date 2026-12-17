@@ -21,7 +21,7 @@ companies:
   - {name: N26,              ats: greenhouse, slug: n26}
   - {name: Spotify,          ats: lever,      slug: spotify}
   - {name: Palantir,         ats: lever,      slug: palantir}
-  - {name: Mistral AI,       ats: lever,      slug: mistral}
+  - {name: Mistral AI,       ats: lever_eu,   slug: mistral}   # 404 on the US Lever API in Dec 2026; trying EU instance
   - {name: ElevenLabs,       ats: ashby,      slug: elevenlabs}
   - {name: Synthesia,        ats: ashby,      slug: synthesia}
   - {name: Cohere,           ats: ashby,      slug: cohere}
