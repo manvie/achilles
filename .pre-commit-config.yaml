@@ -1,0 +1,7 @@
+# Checks run on your machine before every commit.
+# One-time setup:  pip install pre-commit && pre-commit install
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks   # blocks the commit if it finds an API key, password or token

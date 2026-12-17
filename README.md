@@ -49,6 +49,12 @@ Re-run `deploy/deploy.sh` after adding a secret. Switch a feed off with the env 
 LinkedIn is never crawled. Jobs arrive through LinkedIn's own alert emails, and hiring posts
 through public search-engine results.
 
+## Keeping secrets out of the repo
+
+Keys live in Google Secret Manager (cloud) or a git-ignored `.env` (local). Two scans guard the
+repo: a [gitleaks](https://github.com/gitleaks/gitleaks) pre-commit hook on your machine, and the
+`secrets-scan` GitHub Action on every push, alongside GitHub's own push protection.
+
 ## Roadmap
 
 - [x] Daily discovery: sources → filter → dedupe → visa check → Postgres
@@ -62,6 +68,9 @@ through public search-engine results.
 
 ```bash
 pip install -e '.[dev]'
+cp .env.example .env            # fill in what you need; .env is never committed
+set -a && source .env && set +a
+pip install pre-commit && pre-commit install   # secret scan before every commit
 pytest                         # offline tests
 achilles run --dry-run         # live sources, no database; prints a sample
 achilles validate-boards       # check every board in config/companies.yaml
