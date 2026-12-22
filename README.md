@@ -22,7 +22,8 @@ collect ──► filter ──► dedupe ──► sponsor_check ──► stor
    └─ Company careers sites: Greenhouse · Lever · Ashby · Workday · SmartRecruiters ·
       Workable · Personio · Recruitee  (config/companies.yaml)
       Feeds: Arbeitnow (visa sponsorship) · Bundesagentur für Arbeit · HN "Who is hiring?" ·
-      Adzuna (opt-in) · public LinkedIn hiring posts via Brave Search (opt-in)
+      Reed.co.uk UK search, free key (opt-in) · Adzuna (opt-in) ·
+      public LinkedIn hiring posts via Brave Search (opt-in)
       Job-alert emails via Gmail IMAP: LinkedIn · Indeed · Glassdoor · Welcome to the Jungle ·
       eFinancialCareers (config/alerts.yaml)
 ```

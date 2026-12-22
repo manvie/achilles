@@ -19,7 +19,7 @@ from langgraph.graph import END, START, StateGraph
 from achilles import filters, sponsors
 from achilles.config import SearchConfig, env, load_companies
 from achilles.models import Job
-from achilles.sources import adzuna, arbeitnow, ats, boards, email_alerts, feeds
+from achilles.sources import adzuna, arbeitnow, ats, boards, email_alerts, feeds, reed
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +70,9 @@ def collect(state: State) -> State:
             run("adzuna", lambda: adzuna.fetch(client, cfg, app_id=env("ADZUNA_APP_ID"),
                                                app_key=env("ADZUNA_APP_KEY"),
                                                max_calls=int(env("ADZUNA_MAX_CALLS", "60"))))
+        if env("REED_API_KEY") and "reed" not in set((env("ACHILLES_DISABLE") or "").split(",")):
+            run("reed", lambda: reed.fetch(client, cfg, api_key=env("REED_API_KEY"),
+                                           max_calls=int(env("REED_MAX_CALLS", "80"))))
         for company in load_companies():
             key = f"{company['ats']}:{company.get('slug') or company.get('url')}"
             run(key, lambda c=company: fetch_company(client, c, cfg))
