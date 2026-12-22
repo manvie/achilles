@@ -67,6 +67,18 @@ Every fact change is versioned in `fact_history`; nothing is deleted, only retir
 stay outside the repo (`*.private.yaml` and PDFs are git-ignored); `examples/sample_profile.yaml`
 is an invented candidate for tests and demos.
 
+### The web app
+
+```bash
+uv pip install -e '.[ui]'
+achilles ui        # opens http://localhost:8501 with three tabs: Main, PB, CL
+```
+
+The PB tab shows the whole evidence bank grouped by kind, lets you edit any fact (every save is a
+new version), upload a revised CV or LinkedIn PDF and accept or reject what changed, and answer
+the questions jobs will ask. The sidebar shows model spend, lessons waiting for approval and recent
+activity. It runs locally against the same database, so set `DATABASE_URL` first.
+
 ## Memory
 
 Two levels, shared by all modules:

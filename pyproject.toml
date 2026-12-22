@@ -23,6 +23,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 docx = ["python-docx>=1.1"]
+ui = ["streamlit>=1.40"]
 
 [project.scripts]
 achilles = "achilles.cli:main"

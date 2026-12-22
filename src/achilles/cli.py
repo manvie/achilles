@@ -3,6 +3,7 @@
     achilles run | report | validate-boards          daily job discovery
     achilles profile ...                             PB: the profile builder
     achilles memory ...                              events and lessons
+    achilles ui                                      the web app: Main, PB and CL tabs
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ def main(argv: list[str] | None = None) -> None:
     rep = sub.add_parser("report", help="show jobs first seen in the last N days")
     rep.add_argument("--days", type=int, default=1)
     sub.add_parser("validate-boards", help="check every company board in config/companies.yaml")
+    sub.add_parser("ui", help="open the web app (needs: uv pip install -e '.[ui]')")
 
     pr = sub.add_parser("profile", help="PB: build and review the candidate profile")
     ps = pr.add_subparsers(dest="action", required=True)
@@ -83,6 +85,13 @@ def main(argv: list[str] | None = None) -> None:
                     print(f"OK    {c['ats']:<15} {name:<45} {n} roles")
                 except Exception as exc:
                     print(f"FAIL  {c['ats']:<15} {name:<45} {str(exc)[:80]}")
+
+    elif args.cmd == "ui":
+        import subprocess
+        import sys
+        app = Path(__file__).parent / "ui" / "app.py"
+        subprocess.run([sys.executable, "-m", "streamlit", "run", str(app),
+                        "--browser.gatherUsageStats", "false", "--client.toolbarMode", "minimal"], check=False)
 
     elif args.cmd == "profile":
         _profile(args)

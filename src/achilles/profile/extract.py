@@ -129,7 +129,9 @@ def ingest(conn: psycopg.Connection, llm, path: Path, kind: str = "cv", name: st
         return {"source": name, "changed": False}
 
     profile = store.load_profile(conn)
-    extraction, usage = llm.structured(system=SYSTEM, prompt=_prompt(profile, name, text),
+    lessons = memory.prompt_block(conn, "pb")  # approved lessons from past corrections
+    system = f"{SYSTEM}\n\n{lessons}" if lessons else SYSTEM
+    extraction, usage = llm.structured(system=system, prompt=_prompt(profile, name, text),
                                        schema=Extraction, role="fast", max_tokens=16000)
     memory.log_event(conn, "system", "system.llm_call", name, {"task": "pb.extract", **usage.as_dict()})
 
