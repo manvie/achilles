@@ -1,0 +1,42 @@
+# An invented candidate, for tests and demos. Real profiles live outside the repo
+# (export yours with `achilles profile export ~/.achilles/profile.private.yaml`).
+identity:
+  name: Alex Example
+  email: alex@example.com
+  location: Leeds, UK
+cv_versions:
+- name: 'CV: ML Engineer'
+  headline: Machine Learning Engineer | NLP | Production ML
+  role_families: [ML Engineer, NLP Engineer]
+facts:
+- id: acme-ml-engineer
+  kind: experience
+  claim: Machine Learning Engineer at Acme Retail, building demand and NLP models.
+  employer: Acme Retail
+  title: Machine Learning Engineer
+  start: 2021-03
+  end: present
+  sources: ['CV: ML Engineer']
+  status: verified
+- id: acme-ticket-router
+  kind: achievement
+  claim: Built a support-ticket classifier that routes 40,000 tickets a month to the right team.
+  employer: Acme Retail
+  start: 2022-01
+  role: built
+  metrics: ['40,000 tickets a month', '91% accuracy']
+  skills: [NLP, Python, LightGBM]
+  sources: ['CV: ML Engineer']
+  status: verified
+  avoid: [deep learning model]
+- id: acme-forecast-pilot
+  kind: project
+  claim: Scoped a demand-forecasting pilot for 12 stores; not yet built.
+  employer: Acme Retail
+  role: scoped
+  metrics: [12 stores]
+  sources: ['CV: ML Engineer']
+  status: verified
+  avoid: [built, deployed]
+open_questions:
+- Has Alex used PyTorch?

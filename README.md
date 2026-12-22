@@ -35,6 +35,58 @@ Design choices:
 - **Legal names ≠ trading names.** Sponsor matching normalises company names, then fuzzy-matches within the same first word.
 - **Config, not code.** Role queries, keywords, cities and target companies live in `config/*.yaml`.
 
+## Profile builder (PB)
+
+The candidate's experience lives in one **evidence bank**: a list of facts, each with its numbers,
+dates, skills, the candidate's part (built, led, scoped), the sources that state it, and wording
+that would overstate it. Matching and cover letters may only claim what a verified fact supports.
+
+```
+CV / LinkedIn PDF ──► text ──► unchanged? stop (no model call)
+                                  │
+                                  ▼
+             one Haiku call compares it with the current facts
+                                  │
+            every item must quote the source, or it is dropped
+                                  │
+     same → tag the fact with this source      new / changed / contradicted / gone
+                                                    → proposal, waits for a decision
+```
+
+```bash
+achilles profile import  profile.private.yaml   # load or bulk-edit the whole profile
+achilles profile ingest  CV_Applied_AI.pdf      # propose changes from a revised CV
+achilles profile ingest  Profile.pdf --kind linkedin
+achilles profile changes                        # what is waiting, with the source's words
+achilles profile accept  12 13 | reject 14
+achilles profile export  profile.private.yaml
+achilles profile show                           # the bank as the models see it
+```
+
+Every fact change is versioned in `fact_history`; nothing is deleted, only retired. Real profiles
+stay outside the repo (`*.private.yaml` and PDFs are git-ignored); `examples/sample_profile.yaml`
+is an invented candidate for tests and demos.
+
+## Memory
+
+Two levels, shared by all modules:
+
+| Level | Table | Holds | Used for |
+|---|---|---|---|
+| 1. What happened | `events` | Every upload, decision, edit, rating and model call | Skipping repeated work; model spend; raw material for lessons |
+| 2. What was learned | `lessons` | At most 20 short instructions | Added to the prompts of their module, once approved |
+
+```bash
+achilles memory events --module pb
+achilles memory reflect main        # propose up to 3 lessons from the last 7 days (one model call)
+achilles memory lessons --status proposed
+achilles memory accept 3 | reject 4 | retire 2
+achilles memory spend               # model spend today and over 30 days
+```
+
+A proposed lesson must cite at least three real events; ones citing events that don't exist are
+discarded. Lessons do nothing until accepted.
+
 ## Optional sources
 
 | Source | Turn on by creating these secrets |
@@ -58,7 +110,9 @@ repo: a [gitleaks](https://github.com/gitleaks/gitleaks) pre-commit hook on your
 ## Roadmap
 
 - [x] Daily discovery: sources → filter → dedupe → visa check → Postgres
-- [ ] Match scoring against a "proof bank" of the candidate's projects (LLM, with a reason for each score)
+- [x] Profile builder (PB): one verified evidence bank from CVs and a LinkedIn PDF, versioned
+- [x] Two-level memory: an event log, and lessons that take effect only once approved
+- [ ] Match scoring against the evidence bank (LLM, with a reason for each score)
 - [ ] Review queue with optional 👍/👎 feedback, fed back into scoring
 - [ ] Cover-letter and outreach drafts with a human-approval step (LangGraph interrupt)
 - [ ] Application tracker and follow-up nudges
@@ -72,6 +126,7 @@ cp .env.example .env            # fill in what you need; .env is never committed
 set -a && source .env && set +a
 pip install pre-commit && pre-commit install   # secret scan before every commit
 pytest                         # offline tests
+# database tests too: ACHILLES_TEST_DATABASE_URL=postgresql://... pytest  (a throwaway database)
 achilles run --dry-run         # live sources, no database; prints a sample
 achilles validate-boards       # check every board in config/companies.yaml
 ```

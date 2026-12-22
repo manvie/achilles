@@ -75,9 +75,14 @@ def conninfo() -> str:
 
 
 def connect() -> psycopg.Connection:
+    from achilles import memory
+    from achilles.profile import store as profile_store
+
     conn = psycopg.connect(conninfo())
     with conn.cursor() as cur:
         cur.execute(SCHEMA)
+        cur.execute(memory.SCHEMA)
+        cur.execute(profile_store.SCHEMA)
     conn.commit()
     return conn
 

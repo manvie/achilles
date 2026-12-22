@@ -1,10 +1,16 @@
-"""Command line: `achilles run | report | validate-boards`."""
+"""Command line.
+
+    achilles run | report | validate-boards          daily job discovery
+    achilles profile ...                             PB: the profile builder
+    achilles memory ...                              events and lessons
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -16,6 +22,38 @@ def main(argv: list[str] | None = None) -> None:
     rep = sub.add_parser("report", help="show jobs first seen in the last N days")
     rep.add_argument("--days", type=int, default=1)
     sub.add_parser("validate-boards", help="check every company board in config/companies.yaml")
+
+    pr = sub.add_parser("profile", help="PB: build and review the candidate profile")
+    ps = pr.add_subparsers(dest="action", required=True)
+    pi = ps.add_parser("import", help="load or update the profile from an edited YAML file")
+    pi.add_argument("path", type=Path)
+    pe = ps.add_parser("export", help="write the profile to a YAML file for editing")
+    pe.add_argument("path", type=Path)
+    pg = ps.add_parser("ingest", help="read a CV or LinkedIn PDF and propose changes (one model call)")
+    pg.add_argument("files", type=Path, nargs="+")
+    pg.add_argument("--kind", choices=["cv", "linkedin"], default="cv")
+    pg.add_argument("--name", help="source name, e.g. 'CV: Applied AI' (default: from the file name)")
+    ps.add_parser("changes", help="list changes waiting for a decision")
+    for verb in ("accept", "reject"):
+        pa = ps.add_parser(verb, help=f"{verb} proposed changes by id, or 'all'")
+        pa.add_argument("ids", nargs="+")
+    ps.add_parser("show", help="print the live facts as the models see them")
+
+    mr = sub.add_parser("memory", help="events (what happened) and lessons (what was learned)")
+    ms = mr.add_subparsers(dest="action", required=True)
+    me = ms.add_parser("events", help="recent events")
+    me.add_argument("--module")
+    me.add_argument("--limit", type=int, default=30)
+    ml = ms.add_parser("lessons", help="list lessons")
+    ml.add_argument("--status", choices=["proposed", "active", "rejected", "retired"])
+    mf = ms.add_parser("reflect", help="propose up to 3 lessons from recent events (one model call)")
+    mf.add_argument("module")
+    mf.add_argument("--days", type=int, default=7)
+    for verb in ("accept", "reject", "retire"):
+        mv = ms.add_parser(verb, help=f"{verb} a lesson")
+        mv.add_argument("id", type=int)
+        mv.add_argument("--note", default="")
+    ms.add_parser("spend", help="model spend today and over the last 30 days")
     args = p.parse_args(argv)
 
     if args.cmd == "run":
@@ -45,6 +83,84 @@ def main(argv: list[str] | None = None) -> None:
                     print(f"OK    {c['ats']:<15} {name:<45} {n} roles")
                 except Exception as exc:
                     print(f"FAIL  {c['ats']:<15} {name:<45} {str(exc)[:80]}")
+
+    elif args.cmd == "profile":
+        _profile(args)
+    elif args.cmd == "memory":
+        _memory(args)
+
+
+def _profile(args) -> None:
+    from achilles import db
+    from achilles.profile import extract, review, store
+
+    with db.connect() as conn:
+        if args.action == "import":
+            for action, key in review.import_yaml(conn, args.path):
+                print(f"{action:<7} {key}")
+        elif args.action == "export":
+            review.export_yaml(conn, args.path)
+            print(f"wrote {args.path}")
+        elif args.action == "ingest":
+            from achilles.llm import AnthropicLLM
+            llm = AnthropicLLM()
+            for f in args.files:
+                summary = extract.ingest(conn, llm, f, kind=args.kind, name=args.name)
+                conn.commit()  # keep each file's work even if a later one fails
+                print(json.dumps(summary))
+        elif args.action == "changes":
+            for cid, ch in store.pending_changes(conn):
+                print(f"#{cid} {ch.kind:<8} {ch.fact_id}  ({ch.source})")
+                if ch.reason:
+                    print(f"    why: {ch.reason}")
+                if ch.proposed and ch.kind != "missing":
+                    print(f"    now: {ch.proposed.claim}")
+                    if ch.proposed.metrics:
+                        print(f"    numbers: {'; '.join(ch.proposed.metrics)}")
+                if ch.evidence:
+                    print(f"    source says: \"{ch.evidence}\"")
+        elif args.action in ("accept", "reject"):
+            ids = ([cid for cid, _ in store.pending_changes(conn)] if args.ids == ["all"]
+                   else [int(i) for i in args.ids])
+            for cid in ids:
+                store.decide_change(conn, cid, accept=args.action == "accept")
+            print(f"{args.action}ed {len(ids)} change(s)")
+        elif args.action == "show":
+            profile = store.load_profile(conn)
+            print(profile.evidence_text() if profile else "no profile yet")
+        conn.commit()
+
+
+def _memory(args) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from achilles import db, memory
+
+    with db.connect() as conn:
+        if args.action == "events":
+            for e in memory.events(conn, module=args.module, limit=args.limit):
+                print(f"{e['id']:>6} {e['at']:%Y-%m-%d %H:%M} {e['kind']:<26} {e['subject_id'] or ''}")
+        elif args.action == "lessons":
+            for r in memory.lessons(conn, status=args.status):
+                print(f"#{r['id']} [{r['status']}] ({r['module']}) {r['text']}")
+                if r["rationale"]:
+                    print(f"    why: {r['rationale']}  (events {r['evidence']})")
+        elif args.action == "reflect":
+            from achilles.llm import AnthropicLLM
+            ids = memory.reflect(conn, AnthropicLLM(), args.module, days=args.days)
+            print(f"proposed {len(ids)} lesson(s): {ids}" if ids else "no clear pattern yet")
+        elif args.action == "accept":
+            memory.decide_lesson(conn, args.id, True, args.note)
+        elif args.action == "reject":
+            memory.decide_lesson(conn, args.id, False, args.note)
+        elif args.action == "retire":
+            memory.retire_lesson(conn, args.id, args.note)
+        elif args.action == "spend":
+            now = datetime.now(timezone.utc)
+            today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            print(f"today: ${memory.spend(conn, today):.4f}   "
+                  f"last 30 days: ${memory.spend(conn, now - timedelta(days=30)):.4f}")
+        conn.commit()
 
 
 if __name__ == "__main__":
