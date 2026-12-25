@@ -4,6 +4,8 @@
     achilles profile ...                             PB: the profile builder
     achilles memory ...                              events and lessons
     achilles ui                                      the web app: Main, PB and CL tabs
+    achilles match | letter --file advert.txt        job fit; cover letter
+    achilles cards | top                             job cards for new jobs; today's best matches
 """
 
 from __future__ import annotations
@@ -24,6 +26,23 @@ def main(argv: list[str] | None = None) -> None:
     rep.add_argument("--days", type=int, default=1)
     sub.add_parser("validate-boards", help="check every company board in config/companies.yaml")
     sub.add_parser("ui", help="open the web app (needs: uv pip install -e '.[ui]')")
+    cd = sub.add_parser("cards", help="make job cards for new jobs now (the morning run does this itself)")
+    cd.add_argument("--sync", action="store_true", help="one call per job instead of a half-price batch")
+    cd.add_argument("--days", type=int, default=3, help="jobs first seen in the last N days")
+    cd.add_argument("--wait", type=float, default=20, help="minutes to wait for a batch to finish")
+    tp = sub.add_parser("top", help="today's best matches")
+    tp.add_argument("--n", type=int, default=10)
+    for name, desc in (("match", "assess how well one job fits: verdict, fit, gaps, blockers, CV"),
+                       ("letter", "assess a job, then write a checked cover letter for it")):
+        sp = sub.add_parser(name, help=desc)
+        src = sp.add_mutually_exclusive_group(required=True)
+        src.add_argument("--file", type=Path, help="text file with the advert")
+        src.add_argument("--url", help="job page (paste the text instead if the page loads by JavaScript)")
+        sp.add_argument("--title", help="job title, if the advert text lacks it")
+        sp.add_argument("--company", help="company, if the advert text lacks it")
+        if name == "letter":
+            sp.add_argument("--instruction", default="", help="e.g. 'lead with governance'")
+            sp.add_argument("--approve", action="store_true", help="also write the .docx and .pdf")
 
     pr = sub.add_parser("profile", help="PB: build and review the candidate profile")
     ps = pr.add_subparsers(dest="action", required=True)
@@ -93,6 +112,33 @@ def main(argv: list[str] | None = None) -> None:
         subprocess.run([sys.executable, "-m", "streamlit", "run", str(app),
                         "--browser.gatherUsageStats", "false", "--client.toolbarMode", "minimal"], check=False)
 
+    elif args.cmd == "cards":
+        from achilles import cards, db
+        from achilles.config import env
+        from achilles.graph import _client
+        from achilles.llm import AnthropicLLM
+        from achilles.profile import store
+        with db.connect() as conn, _client() as http:
+            profile = store.load_profile(conn)
+            if profile is None:
+                raise SystemExit("No profile yet: run `achilles profile import <file>` first.")
+            stats = cards.card_jobs(conn, AnthropicLLM(), profile, mode="sync" if args.sync else "batch",
+                                    wait_minutes=args.wait, days=args.days, http=http, reed_key=env("REED_API_KEY"))
+            conn.commit()
+        print(json.dumps({**stats, "cost_usd": round(stats["cost_usd"], 4)}))
+
+    elif args.cmd == "top":
+        from achilles import cards, db
+        with db.connect() as conn:
+            for r in cards.daily(conn, n=args.n):
+                c = (r["card"] or {}).get("card", {})
+                print(f"{r['verdict']:<16} {r['score']:>3.0f}  {r['company']} | {r['title']} | {r['location']}")
+                bits = [c.get("work_mode", ""), c.get("office_days", ""), c.get("salary", ""), c.get("industry", "")]
+                print("      " + " · ".join(b for b in bits if b) + f"  {r['url']}")
+
+    elif args.cmd in ("match", "letter"):
+        _match_or_letter(args)
+
     elif args.cmd == "profile":
         _profile(args)
     elif args.cmd == "memory":
@@ -138,6 +184,36 @@ def _profile(args) -> None:
             profile = store.load_profile(conn)
             print(profile.evidence_text() if profile else "no profile yet")
         conn.commit()
+
+
+def _match_or_letter(args) -> None:
+    from achilles import db, letters, match
+    from achilles.llm import AnthropicLLM
+    from achilles.profile import store
+
+    advert = (match.fetch_advert(args.url) if args.url
+              else match.Advert(text=args.file.read_text()))
+    advert = advert.model_copy(update={k: v for k, v in (("title", args.title), ("company", args.company)) if v})
+    llm = AnthropicLLM()
+    with db.connect() as conn:
+        profile = store.load_profile(conn)
+        if profile is None:
+            raise SystemExit("No profile yet: run `achilles profile import <file>` first.")
+        match_id, m = match.assess(conn, llm, profile, advert)
+        conn.commit()
+        print(m.summary(), f"\n(cost ${m.cost_usd})\n")
+        if args.cmd == "letter":
+            if m.verdict == "Skip":
+                print("Verdict is Skip; writing anyway, as you asked.\n")
+            letter = letters.write(conn, llm, profile, match_id, m, advert, args.instruction)
+            conn.commit()
+            print(letter.text, f"\n\n({letter.words} words, cost ${letter.cost_usd}, letter #{letter.id})")
+            for p in letter.problems:
+                print(f"  ! {p}")
+            if args.approve:
+                letter = letters.approve(conn, letter, profile, m)
+                conn.commit()
+                print("\nSaved:", letter.files["docx"], "and", letter.files["pdf"])
 
 
 def _memory(args) -> None:

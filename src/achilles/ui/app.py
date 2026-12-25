@@ -116,18 +116,18 @@ def changes_section(profile, pending: list[tuple[int, ProposedChange]]) -> None:
             edited = None
             if ch.kind != "missing":
                 with st.expander("Correct it before accepting"):
-                    claim = st.text_area("Claim", ch.proposed.claim, key=f"c{cid}")
+                    claim = st.text_area("Claim", ch.proposed.claim, key=f"chg-claim{cid}")
                     avoid = st.text_input("Never say (separate with ;)", "; ".join(ch.proposed.avoid),
-                                          key=f"a{cid}")
+                                          key=f"chg-avoid{cid}")
                     if claim != ch.proposed.claim or avoid != "; ".join(ch.proposed.avoid):
                         edited = ch.proposed.model_copy(update={"claim": claim, "avoid": split(avoid)})
             accept_label = "Retire the fact" if ch.kind == "missing" else "Accept"
             b1, b2, _ = st.columns([1, 1, 4])
-            if b1.button(accept_label, key=f"ok{cid}", type="primary"):
+            if b1.button(accept_label, key=f"chg-ok{cid}", type="primary"):
                 with conn() as c:
                     store.decide_change(c, cid, accept=True, edited=edited)
                 st.rerun()
-            if b2.button("Reject", key=f"no{cid}"):
+            if b2.button("Reject", key=f"chg-no{cid}"):
                 with conn() as c:
                     store.decide_change(c, cid, accept=False)
                 st.rerun()
@@ -210,15 +210,253 @@ def fact_editor(f: Fact) -> None:
 
 # ---- placeholders for the next releases --------------------------------------
 
+LABEL = {"individual_contributor": "individual contributor", "people_manager": "people manager",
+         "fixed_term": "fixed-term", "not_stated": "not stated", "not_offered": "not offered"}
+
+
+def nice(v) -> str:
+    return LABEL.get(v, v) if isinstance(v, str) else v
+
+
 def main_tab() -> None:
-    st.info("Coming in release 2: your daily ten well-matched jobs, with fit, gaps and blockers.")
+    from achilles import cards
+
     with conn() as c:
-        rows = db.recent(c, days=1)
-    st.caption(f"{len(rows)} job(s) first seen in the last day by the morning run.")
+        top = cards.daily(c, n=10)
+        waiting = cards.unscored(c)
+        applied = cards.by_status(c, "applied")
+        with c.cursor() as cur:
+            cur.execute("SELECT COALESCE(SUM(array_length(fingerprints, 1)), 0) FROM card_batches WHERE status = 'submitted'")
+            pending = cur.fetchone()[0]
+    a, b, d = st.columns(3)
+    a.metric("Today's matches", len(top))
+    b.metric("Without a description", len(waiting))
+    d.metric("Cards still being made", pending)
+    if pending and st.button("Collect finished job cards"):
+        with conn() as c, st.spinner("Collecting..."):
+            profile = store.load_profile(c)
+            cards.collect_pending(c, get_llm(), profile)
+        st.rerun()
+
+    if not top:
+        st.info("No scored matches yet. Job cards are made in the morning run, or with `achilles cards`.")
+    for r in top:
+        job_card(r)
+
+    if waiting:
+        with st.expander(f"Jobs without a description ({len(waiting)}): open the link, paste into CL to check"):
+            for r in waiting:
+                st.markdown(f"- [{r['title']}](<{r['url']}>) · {r['company']} · {r['location'] or ''} · {r['source']}")
+    if applied:
+        with st.expander(f"Applied ({len(applied)})"):
+            for r in applied:
+                st.markdown(f"- [{r['title']}](<{r['url']}>) · {r['company']} · {r['verdict'] or ''}")
+
+
+def job_card(r: dict) -> None:
+    from achilles import cards
+
+    c = (r["card"] or {}).get("card", {})
+    with st.container(border=True):
+        VERDICT_STYLE.get(r["verdict"], st.info)(
+            f"**{r['verdict']}** · {r['score']:.0f}/100 · **{r['title']}**, {r['company']}, {r['location'] or ''}")
+        facts = [nice(c.get("work_mode")), c.get("office_days"), c.get("salary"), c.get("industry"),
+                 nice(c.get("contract")), nice(c.get("people_manager")), c.get("years_experience")]
+        st.markdown(" · ".join(f for f in facts if f and f != "unclear"))
+        spons = f"advert: {nice(c.get('sponsorship', 'not_stated'))}, register: {r['sponsor_status']}"
+        extra = [f"**Sponsorship** {spons}"]
+        if c.get("relocation"):
+            extra.append(f"**Relocation** {c['relocation']}")
+        if c.get("closing_date"):
+            extra.append(f"**Closes** {c['closing_date']}")
+        st.markdown("  \n".join(extra))
+        if c.get("agency"):
+            st.caption("Posted by an agency: the sponsor check is about the agency, not the employer.")
+        for bl in c.get("blockers", []):
+            st.error(f"Blocker ({bl['kind']}): \"{bl['quote']}\"")
+        left, right = st.columns(2)
+        left.markdown("**Why it fits**\n\n" + ("\n".join(f"- {x['text']}" for x in c.get("good_match", [])) or "-"))
+        right.markdown("**Watch out**\n\n" + ("\n".join(f"- {x['text']}" for x in c.get("bad_match", [])) or "-"))
+        with st.expander("Details"):
+            reqs = c.get("requirements", [])
+            st.markdown("**Required skills**\n\n" + "\n".join(
+                f"- {RATING_MARK.get(q['rating'], q['rating'])} · {q['text']}{' (essential)' if q['essential'] else ''}"
+                for q in reqs))
+            rows = [("Send", c.get("cv_version")), ("Tech stack", ", ".join(c.get("tech_stack", []))),
+                    ("Selection stages", c.get("selection_stages")), ("Benefits", "; ".join(c.get("benefits", []))),
+                    ("Language", c.get("language")), ("Clearance", c.get("clearance")),
+                    ("Team", c.get("team_size")), ("Where", c.get("work_mode_quote"))]
+            st.markdown("  \n".join(f"**{k}** {v}" for k, v in rows if v))
+            if c.get("culture_signals"):
+                st.markdown("**Culture, in the advert's words** " + "; ".join(f"“{q}”" for q in c["culture_signals"]))
+            if c.get("red_flags"):
+                st.markdown("**Possible red flags** " + "; ".join(f"“{q}”" for q in c["red_flags"]))
+            st.markdown(f"[Open the advert](<{r['url']}>)")
+        k = r["fingerprint"]
+        b1, b2, b3, _ = st.columns([1.3, 1, 1.3, 2])
+        if b1.button("Write a letter", key=f"main-cl{k}"):
+            st.session_state.cl_job = k
+            st.success("Ready in the CL tab.")
+        if b2.button("Applied", key=f"main-ap{k}"):
+            with conn() as cn:
+                cards.set_status(cn, k, "applied")
+            st.rerun()
+        if b3.button("Not interested", key=f"main-no{k}"):
+            with conn() as cn:
+                cards.set_status(cn, k, "dismissed")
+            st.rerun()
+
+
+VERDICT_STYLE = {"Apply": st.success, "Apply (stretch)": st.warning, "Skip": st.error}
+RATING_MARK = {"strong": "strong", "partial": "partial", "gap": "gap", "unknown": "unclear"}
 
 
 def cl_tab() -> None:
-    st.info("Coming next: paste a job, see your best matches, and get a checked cover letter.")
+    from achilles import letters, match
+
+    with conn() as c:
+        profile = store.load_profile(c)
+    if profile is None:
+        st.info("Load your profile in the PB tab first.")
+        return
+
+    cl_job = st.session_state.get("cl_job")
+    if cl_job:
+        with conn() as c, c.cursor() as cur:
+            cur.execute("SELECT title, company FROM jobs WHERE fingerprint = %s", (cl_job,))
+            row = cur.fetchone()
+        if row:
+            st.info(f"From Main: **{row[0]}**, {row[1]}")
+            if st.button("Check fit for this job", type="primary", key="cl-from-main"):
+                with st.spinner("Reading the advert against your profile..."), conn() as c:
+                    advert = match.advert_from_job(c, cl_job)
+                    st.session_state.match_id, _ = match.assess(c, get_llm(), profile, advert)
+                st.session_state.pop("letter_id", None)
+                st.session_state.pop("cl_job", None)
+                st.rerun()
+
+    with st.form("advert"):
+        st.markdown("**1. The job**")
+        how = st.radio("Advert", ["Paste the text", "Link to the job page"], horizontal=True,
+                       label_visibility="collapsed")
+        c1, c2 = st.columns(2)
+        title = c1.text_input("Job title (optional)")
+        company = c2.text_input("Company (optional)")
+        text = st.text_area("Advert text", height=200) if how == "Paste the text" else ""
+        url = st.text_input("Job page link") if how != "Paste the text" else ""
+        go = st.form_submit_button("Check fit", type="primary")
+    if go:
+        try:
+            advert = match.fetch_advert(url) if url else match.Advert(text=text)
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            st.error(f"Couldn't read that page: {exc}")
+            return
+        if len(advert.text.strip()) < 300:
+            st.error("Paste the full advert (at least a few paragraphs).")
+            return
+        advert = advert.model_copy(update={k: v for k, v in (("title", title), ("company", company)) if v})
+        with st.spinner("Reading the advert against your profile..."), conn() as c:
+            st.session_state.match_id, _ = match.assess(c, get_llm(), profile, advert)
+        st.session_state.pop("letter_id", None)
+
+    match_id = st.session_state.get("match_id")
+    if match_id:
+        with conn() as c:
+            advert, m = match.load(c, match_id)
+        fit_card(m, profile)
+        letter_section(profile, match_id, advert, m)
+    past_letters()
+
+
+def fit_card(m, profile) -> None:
+    d = m.draft
+    st.markdown("**2. Fit**")
+    VERDICT_STYLE[m.verdict](f"**{m.verdict}** · {m.score}/100 · {d.title}, {d.company}"
+                             f"{', ' + d.location if d.location else ''}")
+    a, b = st.columns(2)
+    a.markdown("**Fit**\n\n" + "\n".join(f"- {r.text}" for r in m.strengths[:6]) if m.strengths else "**Fit**\n\n- none clear")
+    b.markdown("**Gaps**\n\n" + "\n".join(f"- {r.text}{' (essential)' if r.essential else ''}" for r in m.gaps[:6])
+               if m.gaps else "**Gaps**\n\n- none found")
+    blockers = "; ".join(f'{x.kind}: "{x.quote}"' for x in d.blockers) or "none stated"
+    st.markdown(f"**Blockers:** {blockers}  \n**Sponsorship:** {d.sponsorship.replace('_', ' ')}  \n"
+                f"**Send:** {d.cv_version}  \n**Interview:** {d.interview_process or 'not stated in the advert'}"
+                + (f"  \n**Salary:** {d.salary}" if d.salary else ""))
+    with st.expander(f"Every requirement ({len(d.requirements)})"):
+        facts = {f.id: f for f in profile.facts}
+        for r in d.requirements:
+            st.markdown(f"- **{RATING_MARK[r.rating]}** · {r.text}{' · essential' if r.essential else ''}  \n"
+                        f"  _{r.note}_" + (f"  \n  evidence: {', '.join(r.fact_ids)}" if r.fact_ids else ""))
+    st.caption(f"Assessment cost ${m.cost_usd}")
+
+
+def letter_section(profile, match_id: int, advert, m) -> None:
+    from achilles import letters
+
+    st.markdown("**3. Cover letter**")
+    instruction = st.text_input("Anything to steer it? (optional)", placeholder="e.g. lead with governance; keep it short",
+                                key=f"letter-instr{match_id}")
+    if st.button("Write cover letter" if "letter_id" not in st.session_state else "Redraft with this instruction",
+                 type="primary", key=f"letter-write{match_id}"):
+        base = None
+        if "letter_id" in st.session_state:
+            with conn() as c:
+                base = letters.load(c, st.session_state.letter_id)
+        with st.spinner("Writing, checking every claim, revising..."), conn() as c:
+            st.session_state.letter_id = letters.write(c, get_llm(), profile, match_id, m, advert,
+                                                       instruction, base=base).id
+    letter_id = st.session_state.get("letter_id")
+    if not letter_id:
+        return
+    with conn() as c:
+        letter = letters.load(c, letter_id)
+    st.caption(f"Version {letter.version} · {letter.words} words · cost ${letter.cost_usd}"
+               f"{' · approved' if letter.status == 'approved' else ''}")
+    for p in letter.problems:
+        st.warning(p)
+    edited = st.text_area("Letter (edit freely)", letter.text, height=380, key=f"letter-text{letter.id}")
+    b1, b2, _ = st.columns([1, 1, 3])
+    if b1.button("Save my edits", key=f"letter-save{letter.id}", disabled=edited.strip() == letter.text.strip()):
+        with conn() as c:
+            st.session_state.letter_id = letters.save_edit(c, letter, edited, profile, advert).id
+        st.rerun()
+    if b2.button("Approve and create files", key=f"letter-ok{letter.id}", type="primary",
+                 disabled=edited.strip() != letter.text.strip()):
+        with conn() as c:
+            letter = letters.approve(c, letter, profile, m)
+        st.success("Saved as Calibri .docx and .pdf.")
+    if letter.files:
+        file_buttons(letter.files, f"cur{letter.id}")
+    claims = [s for s in letter.sentences if s.about == "candidate"]
+    if claims:
+        with st.expander("The fact behind each claim"):
+            for s in claims:
+                st.markdown(f"- {s.text}  \n  `{', '.join(s.fact_ids)}`")
+
+
+def file_buttons(files: dict, key: str) -> None:
+    cols = st.columns(4)
+    for i, (kind, path) in enumerate(files.items()):
+        p = Path(path)
+        if p.exists():
+            mime = "application/pdf" if kind == "pdf" else \
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            cols[i].download_button(f"Download .{kind}", p.read_bytes(), file_name=p.name, mime=mime,
+                                    key=f"{key}{kind}")
+
+
+def past_letters() -> None:
+    from achilles import letters
+
+    with conn() as c:
+        rows = letters.history(c)
+    if not rows:
+        return
+    with st.expander(f"Past letters ({len(rows)})"):
+        for r in rows:
+            st.markdown(f"**{r['company'] or '?'}**, {r['title'] or '?'} · v{r['version']} · {r['status']} · "
+                        f"{r['created_at']:%d %b %Y}")
+            if r["files"]:
+                file_buttons(r["files"], f"past{r['id']}")
 
 
 def memory_sidebar() -> None:
@@ -248,7 +486,9 @@ def memory_sidebar() -> None:
         st.markdown("**Recent activity**")
         for e in memory.events(c, limit=8):
             what = e["kind"].split(".", 1)[-1].replace("_", " ")
-            st.caption(f"{e['at']:%d %b %H:%M} · {what} · {e['subject_id'] or ''}")
+            p = e["payload"] or {}
+            about = " at ".join(x for x in [p.get("title"), p.get("company")] if x) or (e["subject_id"] or "")[:28]
+            st.caption(f"{e['at']:%d %b %H:%M} · {what} · {about}")
 
 
 def main() -> None:

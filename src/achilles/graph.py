@@ -132,17 +132,43 @@ def store(state: State) -> State:
     return {"stats": {"new": new}}
 
 
+def card(state: State) -> State:
+    """One Haiku call per new job (as a half-price batch) turns each advert into a job card with
+    skills, salary, work mode, sponsorship, culture signals and a fit verdict. Needs a profile."""
+    disabled = set((env("ACHILLES_DISABLE") or "").split(","))
+    if state.get("dry_run") or not env("ANTHROPIC_API_KEY") or "cards" in disabled:
+        return {}
+    from achilles import cards, db
+    from achilles.llm import AnthropicLLM
+    from achilles.profile import store as profile_store
+    try:
+        with db.connect() as conn, _client() as http:
+            profile = profile_store.load_profile(conn)
+            if profile is None:
+                return {"errors": ["cards: no profile loaded; skipped"]}
+            stats = cards.card_jobs(conn, AnthropicLLM(), profile, mode=env("ACHILLES_CARDS_MODE", "batch"),
+                                    wait_minutes=float(env("CARDS_WAIT_MINUTES", "15")),
+                                    http=http, reed_key=env("REED_API_KEY"))
+            stats["cost_usd"] = round(stats["cost_usd"], 4)
+            db.add_run_stats(conn, {"cards": stats})
+        return {"stats": {"cards": stats}}
+    except Exception as exc:  # noqa: BLE001 - cards must never break the daily collection
+        log.exception("cards failed")
+        return {"errors": [f"cards: {exc}"]}
+
+
 def build():
     g = StateGraph(State)
     for name, fn in [("collect", collect), ("filter", filter_jobs), ("dedupe", dedupe),
-                     ("sponsor_check", sponsor_check), ("store", store)]:
+                     ("sponsor_check", sponsor_check), ("store", store), ("card", card)]:
         g.add_node(name, fn)
     g.add_edge(START, "collect")
     g.add_edge("collect", "filter")
     g.add_edge("filter", "dedupe")
     g.add_edge("dedupe", "sponsor_check")
     g.add_edge("sponsor_check", "store")
-    g.add_edge("store", END)
+    g.add_edge("store", "card")
+    g.add_edge("card", END)
     return g.compile()
 
 

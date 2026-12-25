@@ -43,22 +43,38 @@ def model_for(role: str) -> str:
 @dataclass
 class Usage:
     model: str
-    input_tokens: int = 0
+    input_tokens: int = 0          # uncached input
     output_tokens: int = 0
+    cache_write: int = 0           # input tokens written to the prompt cache (1.25x)
+    cache_read: int = 0            # input tokens read from the cache (0.1x)
+    batch: bool = False            # Batch API: everything at half price
 
     @property
     def cost_usd(self) -> float:
         p_in, p_out = PRICES.get(self.model, (0.0, 0.0))
-        return (self.input_tokens * p_in + self.output_tokens * p_out) / 1_000_000
+        cost = (self.input_tokens * p_in + self.cache_write * p_in * 1.25 + self.cache_read * p_in * 0.1
+                + self.output_tokens * p_out) / 1_000_000
+        return cost * (0.5 if self.batch else 1.0)
+
+    def __add__(self, other: "Usage") -> "Usage":
+        return Usage(self.model, self.input_tokens + other.input_tokens, self.output_tokens + other.output_tokens,
+                     self.cache_write + other.cache_write, self.cache_read + other.cache_read, self.batch)
 
     def as_dict(self) -> dict:
-        return {"model": self.model, "input_tokens": self.input_tokens,
-                "output_tokens": self.output_tokens, "cost_usd": round(self.cost_usd, 6)}
+        return {"model": self.model, "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
+                "cache_write": self.cache_write, "cache_read": self.cache_read, "batch": self.batch,
+                "cost_usd": round(self.cost_usd, 6)}
+
+
+def usage_from(model: str, u, batch: bool = False) -> Usage:
+    return Usage(model, u.input_tokens or 0, u.output_tokens or 0,
+                 getattr(u, "cache_creation_input_tokens", 0) or 0,
+                 getattr(u, "cache_read_input_tokens", 0) or 0, batch)
 
 
 class LLM(Protocol):
-    def structured(self, *, system: str, prompt: str, schema: type[T],
-                   role: str = "fast", max_tokens: int = 8000) -> tuple[T, Usage]: ...
+    def structured(self, *, system: str, prompt: str, schema: type[T], role: str = "fast",
+                   max_tokens: int = 8000, cache_system: bool = False) -> tuple[T, Usage]: ...
 
 
 def inline_schema(schema: dict) -> dict:
@@ -79,30 +95,66 @@ def inline_schema(schema: dict) -> dict:
 
 
 class AnthropicLLM:
-    """Structured output via a forced tool call: the model must fill in the schema."""
+    """Structured output via a forced tool call: the model must fill in the schema.
+
+    cache_system=True marks the system prompt for prompt caching: when many calls share the same
+    long system prompt (instructions plus the evidence bank), later calls read it at a tenth of
+    the price. Batches run many such calls at half price, with results within 24 hours.
+    """
 
     def __init__(self, api_key: str | None = None):
         import anthropic  # imported here so offline tests never need it
 
         self.client = anthropic.Anthropic(api_key=api_key or env("ANTHROPIC_API_KEY"))
 
-    def structured(self, *, system: str, prompt: str, schema: type[T],
-                   role: str = "fast", max_tokens: int = 8000) -> tuple[T, Usage]:
+    def params(self, *, system: str, prompt: str, schema: type[BaseModel], role: str = "fast",
+               max_tokens: int = 8000, cache_system: bool = False) -> dict:
         if len(system) + len(prompt) > MAX_PROMPT_CHARS:
             raise ValueError(f"prompt too long ({len(prompt):,} chars); split the input")
-        model = model_for(role)
         tool = {"name": "submit", "description": f"Submit the result as {schema.__name__}.",
                 "input_schema": inline_schema(schema.model_json_schema())}
-        resp = self.client.messages.create(
-            model=model, max_tokens=max_tokens, system=system, tools=[tool],
-            tool_choice={"type": "tool", "name": "submit"},
-            messages=[{"role": "user", "content": prompt}],
-        )
+        sys_value = ([{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+                     if cache_system else system)
+        return {"model": model_for(role), "max_tokens": max_tokens, "system": sys_value, "tools": [tool],
+                "tool_choice": {"type": "tool", "name": "submit"},
+                "messages": [{"role": "user", "content": prompt}]}
+
+    def structured(self, *, system: str, prompt: str, schema: type[T], role: str = "fast",
+                   max_tokens: int = 8000, cache_system: bool = False) -> tuple[T, Usage]:
+        p = self.params(system=system, prompt=prompt, schema=schema, role=role, max_tokens=max_tokens,
+                        cache_system=cache_system)
+        resp = self.client.messages.create(**p)
         block = next(b for b in resp.content if b.type == "tool_use")
-        usage = Usage(model, resp.usage.input_tokens, resp.usage.output_tokens)
-        log.info("llm %s: %d in / %d out tokens, $%.4f", model, usage.input_tokens,
-                 usage.output_tokens, usage.cost_usd)
+        usage = usage_from(p["model"], resp.usage)
+        log.info("llm %s: %d in (+%d cached) / %d out tokens, $%.4f", p["model"], usage.input_tokens,
+                 usage.cache_read, usage.output_tokens, usage.cost_usd)
         return schema.model_validate(block.input), usage
+
+    # ---- Message Batches: half price, results usually within an hour ----
+
+    def submit_batch(self, requests: list[tuple[str, dict]]) -> str:
+        """requests: (custom_id, params from self.params). Returns the batch id."""
+        batch = self.client.messages.batches.create(
+            requests=[{"custom_id": cid, "params": p} for cid, p in requests])
+        return batch.id
+
+    def batch_ended(self, batch_id: str) -> bool:
+        return self.client.messages.batches.retrieve(batch_id).processing_status == "ended"
+
+    def batch_results(self, batch_id: str, schema: type[T]) -> dict[str, tuple[T | None, Usage | None, str]]:
+        """custom_id -> (object or None, usage or None, error text)."""
+        out: dict[str, tuple] = {}
+        for r in self.client.messages.batches.results(batch_id):
+            if r.result.type != "succeeded":
+                out[r.custom_id] = (None, None, r.result.type)
+                continue
+            msg = r.result.message
+            try:
+                block = next(b for b in msg.content if b.type == "tool_use")
+                out[r.custom_id] = (schema.model_validate(block.input), usage_from(msg.model, msg.usage, batch=True), "")
+            except Exception as exc:  # noqa: BLE001 - one bad result must not lose the rest
+                out[r.custom_id] = (None, usage_from(msg.model, msg.usage, batch=True), f"invalid: {exc}")
+        return out
 
 
 class FakeLLM:
@@ -112,8 +164,8 @@ class FakeLLM:
         self.responses = list(responses)
         self.prompts: list[str] = []
 
-    def structured(self, *, system: str, prompt: str, schema: type[T],
-                   role: str = "fast", max_tokens: int = 8000) -> tuple[T, Usage]:
+    def structured(self, *, system: str, prompt: str, schema: type[T], role: str = "fast",
+                   max_tokens: int = 8000, cache_system: bool = False) -> tuple[T, Usage]:
         self.prompts.append(prompt)
         r = self.responses.pop(0)
         obj = r if isinstance(r, schema) else schema.model_validate(

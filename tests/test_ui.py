@@ -25,7 +25,7 @@ def seeded(monkeypatch):
     with psycopg.connect(DB_URL) as c:
         with c.cursor() as cur:
             cur.execute("DROP TABLE IF EXISTS events, lessons, profile_meta, profile_changes, "
-                        "profile_sources, facts, fact_history, jobs, runs CASCADE")
+                        "profile_sources, facts, fact_history, jobs, runs, matches, letters CASCADE")
             cur.execute(memory.SCHEMA)
             cur.execute(store.SCHEMA)
         review.import_yaml(c, ROOT / "examples" / "sample_profile.yaml")
@@ -80,3 +80,53 @@ def test_editing_a_fact_saves_a_new_version(seeded):
     with psycopg.connect(DB_URL) as c, c.cursor() as cur:
         cur.execute("SELECT version, data->>'claim' FROM facts WHERE id = 'acme-ticket-router'")
         assert cur.fetchone() == (2, "Built a ticket router.")
+
+
+def test_cl_tab_checks_fit_writes_and_approves(seeded, monkeypatch, tmp_path):
+    from achilles import llm as llm_module
+    from test_match_letters import ADVERT, draft, letter
+
+    fake = llm_module.FakeLLM(draft(), letter(), {"unsupported": []})
+    monkeypatch.setattr(llm_module, "AnthropicLLM", lambda: fake)
+    monkeypatch.setenv("ACHILLES_PRIVATE_DIR", str(tmp_path))
+    with psycopg.connect(DB_URL) as c, c.cursor() as cur:
+        from achilles import letters as letters_module, match as match_module
+        cur.execute(match_module.SCHEMA)
+        cur.execute(letters_module.SCHEMA)
+
+    at = run()
+    advert_box = next(t for t in at.text_area if t.label == "Advert text")
+    advert_box.input(ADVERT.text)
+    next(b for b in at.button if b.label == "Check fit").click().run()
+    assert not at.exception, at.exception
+    assert any("Apply (stretch)" in w.value for w in at.warning)
+
+    next(b for b in at.button if b.label == "Write cover letter").click().run()
+    assert not at.exception, at.exception
+    letter_box = next(t for t in at.text_area if t.label == "Letter (edit freely)")
+    assert "40,000 tickets a month" in letter_box.value
+
+    next(b for b in at.button if b.label == "Approve and create files").click().run()
+    assert not at.exception, at.exception
+    assert any("Calibri" in s.value for s in at.success)
+    assert len(list(tmp_path.glob("letters/*.docx"))) == 1 and len(list(tmp_path.glob("letters/*.pdf"))) == 1
+
+
+def test_main_tab_shows_the_daily_ten_and_records_decisions(seeded, monkeypatch):
+    from achilles import cards, db
+    from test_cards import FakeBatchLLM, fakes, job, JOB
+
+    with db.connect() as c:
+        db.store(c, [job("ML Engineer", JOB["description"]), job("AI Engineer", JOB["description"], company="Zeta"),
+                     job("Data Scientist", "", company="Delta")])
+        cards.card_jobs(c, FakeBatchLLM(fakes()), store.load_profile(c), mode="sync")
+        c.commit()
+    at = run()
+    assert {m.label: m.value for m in at.metric}["Today's matches"] == "2"
+    assert any("Apply (stretch)" in w.value for w in at.warning)
+    assert any("£70,000 to £85,000" in m.value for m in at.markdown)
+    next(b for b in at.button if b.label == "Applied").click().run()
+    assert not at.exception, at.exception
+    assert {m.label: m.value for m in at.metric}["Today's matches"] == "1"
+    with psycopg.connect(DB_URL) as c:
+        assert len(cards.by_status(c, "applied")) == 1

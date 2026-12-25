@@ -67,3 +67,13 @@ def fetch(client: httpx.Client, cfg: SearchConfig, *, api_key: str, max_calls: i
             resp.raise_for_status()
             jobs.extend(parse(resp.json()))
     return jobs
+
+
+DETAILS = "https://www.reed.co.uk/api/1.0/jobs/{id}"
+
+
+def fetch_details(client: httpx.Client, api_key: str, job_id: str) -> str:
+    """The full advert text for one Reed job (search results only carry a snippet)."""
+    resp = client.get(DETAILS.format(id=job_id), auth=(api_key, ""))
+    resp.raise_for_status()
+    return html_to_text(resp.json().get("jobDescription"))

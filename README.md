@@ -80,6 +80,49 @@ new version), upload a revised CV or LinkedIn PDF and accept or reject what chan
 the questions jobs will ask. The sidebar shows model spend, lessons waiting for approval and recent
 activity. It runs locally against the same database, so set `DATABASE_URL` first.
 
+## Job cards and the daily ten (Main)
+
+After the free filters, the morning run sends every new job to Claude Haiku as one Message Batch
+(half price), with the instructions and evidence bank prompt-cached, and gets back a **job card**:
+required skills, salary, industry, work mode and office days, sponsorship and relocation, language
+and clearance, contract type, individual contributor or people manager, experience asked, closing
+date, agency or direct, selection stages, benefits, tech stack, culture signals and red flags (in
+the advert's own words), and reasons it fits or doesn't.
+
+Code checks every card: quotes must be in the advert, salary numbers must appear in it, and the
+score and verdict go through the same rules as the CL matcher. Fully remote jobs are set aside.
+Jobs with no description (most alert emails) are listed as unscored, to paste into CL.
+At about 100 new jobs a day this costs roughly $1 to $2.50 a month.
+
+```bash
+achilles cards          # make cards now (the morning run does this itself)
+achilles top            # today's best matches
+```
+The Main tab shows the daily ten with their cards; "Applied" and "Not interested" are logged as
+feedback for the weekly lessons, and "Write a letter" hands the job to CL.
+
+## Job fit and cover letters (Main + CL)
+
+```bash
+achilles match  --file advert.txt                 # verdict, fit, gaps, blockers, which CV, interview format
+achilles letter --file advert.txt --instruction "lead with governance" --approve
+```
+
+Or use the CL tab: paste an advert (or a link), check the fit, write the letter, edit, approve.
+
+**Matching.** One model call lists the advert's requirements and judges each against the evidence
+bank. Code then drops any requirement that doesn't quote the advert, removes citations of facts
+that don't exist, and computes the score (80% essential, 20% desirable) and the verdict:
+Apply (70+), Apply (stretch) (50 to 69) or Skip (below 50, or a stated blocker such as no
+sponsorship, clearance or a language requirement). The same advert is never assessed twice.
+
+**Letters.** The writer must cite the facts behind every sentence about the candidate. Code checks
+each one: claims cite real facts, every number appears in the cited facts, no "never say" wording,
+no visa talk, no contact details, no stock phrases, 250 to 350 words, and an opening that isn't a
+near-copy of a recent letter. A cheap second call looks for claims the facts don't support. Up to
+two revisions; anything still wrong is shown, never hidden. Every version is kept; approved
+letters are saved as Calibri .docx and .pdf in `~/.achilles/letters/`.
+
 ## Memory
 
 Two levels, shared by all modules:

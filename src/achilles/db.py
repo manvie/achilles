@@ -75,7 +75,7 @@ def conninfo() -> str:
 
 
 def connect() -> psycopg.Connection:
-    from achilles import memory
+    from achilles import cards, letters, match, memory
     from achilles.profile import store as profile_store
 
     conn = psycopg.connect(conninfo())
@@ -83,6 +83,9 @@ def connect() -> psycopg.Connection:
         cur.execute(SCHEMA)
         cur.execute(memory.SCHEMA)
         cur.execute(profile_store.SCHEMA)
+        cur.execute(match.SCHEMA)
+        cur.execute(letters.SCHEMA)
+        cur.execute(cards.SCHEMA)
     conn.commit()
     return conn
 
@@ -104,6 +107,14 @@ def log_run(conn: psycopg.Connection, started_at, stats: dict, errors: list) -> 
     with conn.cursor() as cur:
         cur.execute("INSERT INTO runs (started_at, stats, errors) VALUES (%s, %s, %s)",
                     (started_at, json.dumps(stats), json.dumps(errors)))
+    conn.commit()
+
+
+def add_run_stats(conn: psycopg.Connection, extra: dict) -> None:
+    """Merge more stats (e.g. job cards) into the latest run's log row."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE runs SET stats = COALESCE(stats, '{}'::jsonb) || %s::jsonb "
+                    "WHERE id = (SELECT max(id) FROM runs)", (json.dumps(extra),))
     conn.commit()
 
 
