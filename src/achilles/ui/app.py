@@ -14,6 +14,7 @@ from pathlib import Path
 import streamlit as st
 
 from achilles import db, memory
+from achilles.scout import agent as scout_agent
 from achilles.ui.links import advert_links
 from achilles.profile import extract, review, store
 from achilles.profile.models import Fact, ProposedChange
@@ -220,14 +221,84 @@ def nice(v) -> str:
 
 
 def main_tab() -> None:
-    view = st.radio("View", ["Today's matches", "All jobs", "My applications"], horizontal=True,
+    with conn() as c:
+        waiting = len(scout_agent.proposals(c))
+    scout_label = f"Scout's suggestions ({waiting})" if waiting else "Scout's suggestions"
+    view = st.radio("View", ["Today's matches", "All jobs", "My applications", scout_label], horizontal=True,
                     label_visibility="collapsed", key="main-view")
     if view == "Today's matches":
         today_view()
     elif view == "All jobs":
         all_jobs_view()
-    else:
+    elif view == "My applications":
         applications_view()
+    else:
+        scout_view()
+
+
+SCOUT_REJECT_REASONS = ["Not my kind of company", "Wrong role or seniority", "Wrong location",
+                        "No sponsorship", "Already know about it", "Other"]
+
+
+def scout_view() -> None:
+    from achilles.scout import overrides
+
+    st.caption("Scout researches companies, roles and cities each Sunday. Nothing changes your daily search "
+               "until you approve it.")
+    with conn() as c:
+        waiting = scout_agent.proposals(c)
+        in_use = overrides.active(c)
+        last = memory.events(c, kinds=["scout.run"], limit=1)
+    if last:
+        s = last[0]["payload"]
+        st.caption(f"Last run {last[0]['at']:%a %d %b %H:%M}: {s.get('leads', 0)} leads researched, "
+                   f"{s.get('searches', 0)} searches, {s.get('proposed', 0)} suggestions, ${s.get('cost_usd', 0):.2f}")
+    if not waiting:
+        st.info("No suggestions waiting. Scout runs every Sunday morning.")
+    for p in waiting:
+        with st.container(border=True):
+            st.markdown(f"**{p['title']}**  \n{p['reason']}")
+            if p["rationale"]:
+                st.caption(p["rationale"])
+            facts = p["facts"] or {}
+            bits = []
+            if "roles" in facts:
+                bits.append(f"{facts['relevant']} of {facts['roles']} open roles fit your titles, "
+                            f"{facts['in_her_cities']} in your cities")
+            for country, status in (facts.get("sponsor") or {}).items():
+                bits.append(f"sponsor register ({country}): {status}")
+            if bits:
+                st.markdown(" · ".join(bits))
+            if facts.get("examples"):
+                st.caption("e.g. " + "; ".join(facts["examples"]))
+            st.markdown(f"> “{p['evidence_quote']}”  \n[Source](<{p['evidence_url']}>)")
+            a, b, _ = st.columns([1, 1.4, 3])
+            if a.button("Approve", key=f"sc-ok-{p['id']}", type="primary"):
+                with conn() as c:
+                    scout_agent.decide(c, p["id"], True)
+                st.toast("Added to your daily search from tomorrow.")
+                st.rerun()
+            with b.popover("Reject"):
+                why = st.radio("Why?", SCOUT_REJECT_REASONS, key=f"sc-why-{p['id']}")
+                note = st.text_input("Anything else? (optional)", key=f"sc-note-{p['id']}")
+                if st.button("Reject suggestion", key=f"sc-no-{p['id']}"):
+                    with conn() as c:
+                        scout_agent.decide(c, p["id"], False, f"{why}: {note}" if note else why)
+                    st.rerun()
+    if in_use:
+        with st.expander(f"Changes in use ({len(in_use)})"):
+            for o in in_use:
+                v = o["value"]
+                label = {"company": lambda: f"Company board: {v.get('name')} ({v['ats']})",
+                         "role": lambda: f"Role: {v['query']}",
+                         "city": lambda: f"City: {v['city']} ({v['country']})"}[o["kind"]]()
+                left, right = st.columns([5, 1])
+                left.markdown(f"{label} · since {o['created_at']:%d %b}")
+                if right.button("Stop", key=f"sc-off-{o['id']}"):
+                    with conn() as c:
+                        overrides.switch_off(c, o["id"])
+                        c.commit()
+                    st.rerun()
 
 
 def today_view() -> None:

@@ -81,8 +81,11 @@ MIGRATION_LOCK = 4_242_001  # any number; makes sure only one process changes ta
 def _schemas() -> list[str]:
     from achilles import cards, letters, match, memory
     from achilles.profile import store as profile_store
+    from achilles.scout import agent as scout_agent
+    from achilles.scout import overrides as scout_overrides
 
-    return [SCHEMA, memory.SCHEMA, profile_store.SCHEMA, match.SCHEMA, letters.SCHEMA, cards.SCHEMA]
+    return [SCHEMA, memory.SCHEMA, profile_store.SCHEMA, match.SCHEMA, letters.SCHEMA, cards.SCHEMA,
+            scout_overrides.SCHEMA, scout_agent.SCHEMA]
 
 
 def schema_version() -> str:

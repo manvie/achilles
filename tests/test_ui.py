@@ -24,7 +24,7 @@ def seeded(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", DB_URL)
     with psycopg.connect(DB_URL) as c:
         with c.cursor() as cur:
-            cur.execute("DROP TABLE IF EXISTS schema_version, events, lessons, profile_meta, profile_changes, "
+            cur.execute("DROP TABLE IF EXISTS schema_version, scout_proposals, config_overrides, events, lessons, profile_meta, profile_changes, "
                         "profile_sources, facts, fact_history, jobs, runs, matches, letters CASCADE")
             cur.execute(memory.SCHEMA)
             cur.execute(store.SCHEMA)
@@ -182,3 +182,34 @@ def test_advert_links_always_offer_a_search():
     both = advert_links({"title": "AI Lead", "company": "Acme", "url": "https://www.arbeitnow.com/jobs/x-1"})
     assert "Open the advert" in both and "google.com/search?q=%22AI+Lead%22+Acme+job" in both
     assert "Open the advert" not in advert_links({"title": "AI Lead", "company": "Acme", "url": ""})
+
+
+def test_scout_suggestions_can_be_approved_and_switched_off(seeded):
+    import json as _json
+
+    from achilles import db
+    from achilles.scout import overrides
+
+    with db.connect() as c:
+        with c.cursor() as cur:
+            cur.execute("""INSERT INTO scout_proposals (run_id, kind, title, change, reason, rationale, evidence_url,
+                           evidence_quote, facts, rank) VALUES ('r1', 'company', 'Watch Wise''s Greenhouse board', %s,
+                           'Fraud ML in London.', 'Fits her background.', 'https://wise.com/careers',
+                           'We are hiring machine learning engineers', %s, 1)""",
+                        (_json.dumps({"name": "Wise", "ats": "greenhouse", "slug": "wise"}),
+                         _json.dumps({"roles": 2, "relevant": 1, "in_her_cities": 1, "examples": ["MLE (London)"],
+                                      "sponsor": {"gb": "listed as 'Wise Payments Limited'"}})))
+        c.commit()
+    at = run()
+    at.radio(key="main-view").set_value("Scout's suggestions (1)").run()
+    assert not at.exception, at.exception
+    assert any("1 of 2 open roles fit your titles" in m.value for m in at.markdown)
+    next(b for b in at.button if b.label == "Approve").click().run()
+    assert not at.exception, at.exception
+    with psycopg.connect(DB_URL) as c:
+        assert [o["value"]["slug"] for o in overrides.active(c)] == ["wise"]
+    at.radio(key="main-view").set_value("Scout's suggestions").run()
+    next(b for b in at.button if b.label == "Stop").click().run()
+    assert not at.exception, at.exception
+    with psycopg.connect(DB_URL) as c:
+        assert overrides.active(c) == []

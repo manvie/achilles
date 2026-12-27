@@ -45,6 +45,18 @@ def main(argv: list[str] | None = None) -> None:
             sp.add_argument("--instruction", default="", help="e.g. 'lead with governance'")
             sp.add_argument("--approve", action="store_true", help="also write the .docx and .pdf")
 
+    sc = sub.add_parser("scout", help="Scout: research companies, roles and cities to add (weekly)")
+    scs = sc.add_subparsers(dest="action")
+    scr = scs.add_parser("run", help="run Scout now (the default; about $0.15 and up to 40 searches)")
+    scr.add_argument("--max-searches", type=int, default=40)
+    scs.add_parser("list", help="suggestions waiting for a decision, and changes in use")
+    for verb in ("approve", "reject"):
+        sv = scs.add_parser(verb, help=f"{verb} a suggestion by id")
+        sv.add_argument("id", type=int)
+        sv.add_argument("--reason", default="")
+    so = scs.add_parser("undo", help="stop using an approved change (by its change id from `scout list`)")
+    so.add_argument("id", type=int)
+
     pr = sub.add_parser("profile", help="PB: build and review the candidate profile")
     ps = pr.add_subparsers(dest="action", required=True)
     pi = ps.add_parser("import", help="load or update the profile from an edited YAML file")
@@ -140,10 +152,49 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd in ("match", "letter"):
         _match_or_letter(args)
 
+    elif args.cmd == "scout":
+        _scout(args)
     elif args.cmd == "profile":
         _profile(args)
     elif args.cmd == "memory":
         _memory(args)
+
+
+def _scout(args) -> None:
+    from achilles import db
+    from achilles.scout import agent, overrides
+
+    action = args.action or "run"
+    with db.connect() as conn:
+        if action == "run":
+            from achilles.config import env
+            from achilles.graph import _client
+            from achilles.llm import AnthropicLLM
+            from achilles.profile import store
+            from achilles.scout.tools import Budget
+            profile = store.load_profile(conn)
+            if profile is None:
+                raise SystemExit("No profile yet: run `achilles profile import <file>` first.")
+            if not env("TAVILY_API_KEY"):
+                print("Note: TAVILY_API_KEY isn't set, so Scout can't search the web this run.")
+            with _client() as http:
+                stats = agent.run(conn, AnthropicLLM(), profile, tavily_key=env("TAVILY_API_KEY"), http=http,
+                                  budget=Budget(searches=getattr(args, "max_searches", 40)))
+            print(json.dumps(stats, indent=2, default=str))
+        elif action == "list":
+            for p in agent.proposals(conn):
+                print(f"[{p['id']}] {p['kind']:<7} {p['title']}\n      {p['reason']}\n      "
+                      f"evidence: \"{p['evidence_quote']}\" ({p['evidence_url']})")
+            print("\nChanges in use:")
+            for o in overrides.active(conn):
+                print(f"  change {o['id']}: {o['kind']} {json.dumps(o['value'])}")
+        elif action in ("approve", "reject"):
+            oid = agent.decide(conn, args.id, action == "approve", args.reason)
+            print(f"{action}d suggestion {args.id}" + (f" (change {oid} now in the daily search)" if oid else ""))
+        elif action == "undo":
+            overrides.switch_off(conn, args.id)
+            conn.commit()
+            print(f"change {args.id} switched off")
 
 
 def _profile(args) -> None:

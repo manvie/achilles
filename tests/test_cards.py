@@ -118,7 +118,7 @@ def job(title, description, **kw):
 def conn(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", DB_URL)
     with psycopg.connect(DB_URL) as c, c.cursor() as cur:
-        cur.execute("DROP TABLE IF EXISTS schema_version, events, lessons, profile_meta, profile_changes, profile_sources, facts, "
+        cur.execute("DROP TABLE IF EXISTS schema_version, scout_proposals, config_overrides, events, lessons, profile_meta, profile_changes, profile_sources, facts, "
                     "fact_history, matches, letters, jobs, runs, card_batches CASCADE")
     c = db.connect()
     review.import_yaml(c, ROOT / "examples" / "sample_profile.yaml")

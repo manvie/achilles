@@ -51,7 +51,9 @@ def fetch_company(client: httpx.Client, company: dict, cfg: SearchConfig) -> lis
 
 
 def collect(state: State) -> State:
-    cfg = SearchConfig.load()
+    from achilles.scout.overrides import _rows, effective_search, merge_companies
+    rows = _rows()  # Scout changes she approved, on top of config/*.yaml
+    cfg = effective_search(rows)
     jobs: list[Job] = []
     errors: list[dict] = []
     per_source: dict[str, int] = {}
@@ -74,7 +76,7 @@ def collect(state: State) -> State:
         if env("REED_API_KEY") and "reed" not in set((env("ACHILLES_DISABLE") or "").split(",")):
             run("reed", lambda: reed.fetch(client, cfg, api_key=env("REED_API_KEY"),
                                            max_calls=int(env("REED_MAX_CALLS", "80"))))
-        for company in load_companies():
+        for company in merge_companies(load_companies(), rows):
             key = f"{company['ats']}:{company.get('slug') or company.get('url')}"
             run(key, lambda c=company: fetch_company(client, c, cfg))
 
@@ -96,7 +98,8 @@ def collect(state: State) -> State:
 
 
 def filter_jobs(state: State) -> State:
-    cfg = SearchConfig.load()
+    from achilles.scout.overrides import effective_search
+    cfg = effective_search()
     kept, reasons = [], {}
     for job in state["jobs"]:
         ok, why = filters.keep(job, cfg)

@@ -143,12 +143,50 @@ achilles memory spend               # model spend today and over 30 days
 A proposed lesson must cite at least three real events; ones citing events that don't exist are
 discarded. Lessons do nothing until accepted.
 
+## Scout: the weekly research agent
+
+Every Sunday, Scout looks for what the daily run is missing: company boards worth watching, role
+titles worth searching and cities worth adding. It runs as a LangGraph graph:
+
+```
+gather -> plan -> investigate -> verify -> judge -> propose -> reflect
+ code     Haiku    Haiku+tools    code     Sonnet    table     Haiku
+```
+
+| Step | What happens |
+|---|---|
+| gather | Signals from the data: jobs the user liked, applied to or rejected (with reasons), companies that keep appearing in alert emails, good matches from companies whose board isn't watched, thin cities |
+| plan | Haiku picks at most 8 leads, skipping anything researched in the last 8 weeks or rejected before |
+| investigate | Haiku works each lead in at most 4 steps, choosing one tool per step |
+| verify | Code checks every suggestion: its quote must be on a page a tool returned, a company's board must have been checked live and have relevant roles, a role or city must be new |
+| judge | One Sonnet call ranks the survivors against the profile, feedback and lessons; at most 10 kept |
+| propose | Stored for a decision in the Main tab (*Scout's suggestions*) |
+| reflect | Proposes lessons from the week's feedback; they take effect only once approved |
+
+Tools: `web_search` and `fetch_page` (Tavily; LinkedIn excluded and refused), `find_board`
+(detects Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Personio, Recruitee and Workday
+boards and fetches them live), `check_sponsor` (UK and NL registers; "unknown" is never "no"),
+and `my_history` (what the database already knows about a company).
+
+Limits per run: 40 searches, 25 page reads, $0.40 of model spend (a typical run is about $0.15).
+Approved changes are stored as overrides on top of `config/*.yaml`, used by the daily run from
+the next morning, and can be switched off again. Rejection reasons are logged and shown to the
+next week's planner.
+
+```bash
+achilles scout run          # run now
+achilles scout list         # suggestions waiting, and changes in use
+achilles scout approve 3    # or: reject 4 --reason "not my kind of company"
+achilles scout undo 2       # stop using an approved change
+```
+
 ## Optional sources
 
 | Source | Turn on by creating these secrets |
 |---|---|
 | Job-alert emails | `GMAIL_USER` (your address), `GMAIL_APP_PASSWORD` (a Google app password) |
 | LinkedIn hiring posts | `BRAVE_API_KEY` (Brave Search API) |
+| Scout's web research | `TAVILY_API_KEY` (free at app.tavily.com) |
 | Adzuna | deploy with `ENABLE_ADZUNA=1` once on a paid plan |
 
 Re-run `deploy/deploy.sh` after adding a secret. Switch a feed off with the env var
@@ -168,10 +206,12 @@ repo: a [gitleaks](https://github.com/gitleaks/gitleaks) pre-commit hook on your
 - [x] Daily discovery: sources → filter → dedupe → visa check → Postgres
 - [x] Profile builder (PB): one verified evidence bank from CVs and a LinkedIn PDF, versioned
 - [x] Two-level memory: an event log, and lessons that take effect only once approved
-- [ ] Match scoring against the evidence bank (LLM, with a reason for each score)
-- [ ] Review queue with optional 👍/👎 feedback, fed back into scoring
-- [ ] Cover-letter and outreach drafts with a human-approval step (LangGraph interrupt)
-- [ ] Application tracker and follow-up nudges
+- [x] Match scoring against the evidence bank (LLM, with a reason for each score)
+- [x] Job cards and the daily ten (Haiku, half-price batches, prompt caching)
+- [x] Feedback on any job (like, not for me with a reason, applied) and an application tracker
+- [x] Cover letters with per-sentence fact citations, checks and revisions
+- [x] Scout: a weekly research agent with tools, code verification and human approval
+- [ ] Follow-up nudges and interview packs
 - [ ] Evals: scoring vs. hand labels; letter quality rubric; cost per job
 
 ## Run locally
