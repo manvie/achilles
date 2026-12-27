@@ -24,7 +24,7 @@ def seeded(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", DB_URL)
     with psycopg.connect(DB_URL) as c:
         with c.cursor() as cur:
-            cur.execute("DROP TABLE IF EXISTS events, lessons, profile_meta, profile_changes, "
+            cur.execute("DROP TABLE IF EXISTS schema_version, events, lessons, profile_meta, profile_changes, "
                         "profile_sources, facts, fact_history, jobs, runs, matches, letters CASCADE")
             cur.execute(memory.SCHEMA)
             cur.execute(store.SCHEMA)
