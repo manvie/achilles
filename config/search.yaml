@@ -1,6 +1,6 @@
 # What Achilles searches for. Edit freely: no code changes needed.
 
-# Free-text queries sent to keyword-search sources (Adzuna).
+# Free-text queries sent to keyword-search sources (Reed, Adzuna).
 queries:
   - applied scientist
   - machine learning engineer
@@ -49,6 +49,7 @@ title_exclude:
 locations:
   gb:
     adzuna_where: [London, Manchester, Edinburgh, Glasgow, Cambridge, Bristol]
+    reed_where: [London, Manchester, Edinburgh, Glasgow, Cambridge, Bristol]
     match: [london, manchester, edinburgh, glasgow, cambridge, bristol, oxford, leeds,
             birmingham, reading, belfast, "united kingdom", '\buk\b', england, scotland]
   nl:

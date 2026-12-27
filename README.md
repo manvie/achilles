@@ -22,7 +22,8 @@ collect ──► filter ──► dedupe ──► sponsor_check ──► stor
    └─ Company careers sites: Greenhouse · Lever · Ashby · Workday · SmartRecruiters ·
       Workable · Personio · Recruitee  (config/companies.yaml)
       Feeds: Arbeitnow (visa sponsorship) · Bundesagentur für Arbeit · HN "Who is hiring?" ·
-      Adzuna (opt-in) · public LinkedIn hiring posts via Brave Search (opt-in)
+      Reed.co.uk UK search, free key (opt-in) · Adzuna (opt-in) ·
+      public LinkedIn hiring posts via Brave Search (opt-in)
       Job-alert emails via Gmail IMAP: LinkedIn · Indeed · Glassdoor · Welcome to the Jungle ·
       eFinancialCareers (config/alerts.yaml)
 ```
@@ -34,6 +35,113 @@ Design choices:
 - **"Unknown" is not "no".** If a sponsor register can't be fetched, jobs are marked `unknown`, never `not_listed`.
 - **Legal names ≠ trading names.** Sponsor matching normalises company names, then fuzzy-matches within the same first word.
 - **Config, not code.** Role queries, keywords, cities and target companies live in `config/*.yaml`.
+
+## Profile builder (PB)
+
+The candidate's experience lives in one **evidence bank**: a list of facts, each with its numbers,
+dates, skills, the candidate's part (built, led, scoped), the sources that state it, and wording
+that would overstate it. Matching and cover letters may only claim what a verified fact supports.
+
+```
+CV / LinkedIn PDF ──► text ──► unchanged? stop (no model call)
+                                  │
+                                  ▼
+             one Haiku call compares it with the current facts
+                                  │
+            every item must quote the source, or it is dropped
+                                  │
+     same → tag the fact with this source      new / changed / contradicted / gone
+                                                    → proposal, waits for a decision
+```
+
+```bash
+achilles profile import  profile.private.yaml   # load or bulk-edit the whole profile
+achilles profile ingest  CV_Applied_AI.pdf      # propose changes from a revised CV
+achilles profile ingest  Profile.pdf --kind linkedin
+achilles profile changes                        # what is waiting, with the source's words
+achilles profile accept  12 13 | reject 14
+achilles profile export  profile.private.yaml
+achilles profile show                           # the bank as the models see it
+```
+
+Every fact change is versioned in `fact_history`; nothing is deleted, only retired. Real profiles
+stay outside the repo (`*.private.yaml` and PDFs are git-ignored); `examples/sample_profile.yaml`
+is an invented candidate for tests and demos.
+
+### The web app
+
+```bash
+uv pip install -e '.[ui]'
+achilles ui        # opens http://localhost:8501 with three tabs: Main, PB, CL
+```
+
+The PB tab shows the whole evidence bank grouped by kind, lets you edit any fact (every save is a
+new version), upload a revised CV or LinkedIn PDF and accept or reject what changed, and answer
+the questions jobs will ask. The sidebar shows model spend, lessons waiting for approval and recent
+activity. It runs locally against the same database, so set `DATABASE_URL` first.
+
+## Job cards and the daily ten (Main)
+
+After the free filters, the morning run sends every new job to Claude Haiku as one Message Batch
+(half price), with the instructions and evidence bank prompt-cached, and gets back a **job card**:
+required skills, salary, industry, work mode and office days, sponsorship and relocation, language
+and clearance, contract type, individual contributor or people manager, experience asked, closing
+date, agency or direct, selection stages, benefits, tech stack, culture signals and red flags (in
+the advert's own words), and reasons it fits or doesn't.
+
+Code checks every card: quotes must be in the advert, salary numbers must appear in it, and the
+score and verdict go through the same rules as the CL matcher. Fully remote jobs are set aside.
+Jobs with no description (most alert emails) are listed as unscored, to paste into CL.
+At about 100 new jobs a day this costs roughly $1 to $2.50 a month.
+
+```bash
+achilles cards          # make cards now (the morning run does this itself)
+achilles top            # today's best matches
+```
+The Main tab shows the daily ten with their cards; "Applied" and "Not interested" are logged as
+feedback for the weekly lessons, and "Write a letter" hands the job to CL.
+
+## Job fit and cover letters (Main + CL)
+
+```bash
+achilles match  --file advert.txt                 # verdict, fit, gaps, blockers, which CV, interview format
+achilles letter --file advert.txt --instruction "lead with governance" --approve
+```
+
+Or use the CL tab: paste an advert (or a link), check the fit, write the letter, edit, approve.
+
+**Matching.** One model call lists the advert's requirements and judges each against the evidence
+bank. Code then drops any requirement that doesn't quote the advert, removes citations of facts
+that don't exist, and computes the score (80% essential, 20% desirable) and the verdict:
+Apply (70+), Apply (stretch) (50 to 69) or Skip (below 50, or a stated blocker such as no
+sponsorship, clearance or a language requirement). The same advert is never assessed twice.
+
+**Letters.** The writer must cite the facts behind every sentence about the candidate. Code checks
+each one: claims cite real facts, every number appears in the cited facts, no "never say" wording,
+no visa talk, no contact details, no stock phrases, 250 to 350 words, and an opening that isn't a
+near-copy of a recent letter. A cheap second call looks for claims the facts don't support. Up to
+two revisions; anything still wrong is shown, never hidden. Every version is kept; approved
+letters are saved as Calibri .docx and .pdf in `~/.achilles/letters/`.
+
+## Memory
+
+Two levels, shared by all modules:
+
+| Level | Table | Holds | Used for |
+|---|---|---|---|
+| 1. What happened | `events` | Every upload, decision, edit, rating and model call | Skipping repeated work; model spend; raw material for lessons |
+| 2. What was learned | `lessons` | At most 20 short instructions | Added to the prompts of their module, once approved |
+
+```bash
+achilles memory events --module pb
+achilles memory reflect main        # propose up to 3 lessons from the last 7 days (one model call)
+achilles memory lessons --status proposed
+achilles memory accept 3 | reject 4 | retire 2
+achilles memory spend               # model spend today and over 30 days
+```
+
+A proposed lesson must cite at least three real events; ones citing events that don't exist are
+discarded. Lessons do nothing until accepted.
 
 ## Optional sources
 
@@ -58,7 +166,9 @@ repo: a [gitleaks](https://github.com/gitleaks/gitleaks) pre-commit hook on your
 ## Roadmap
 
 - [x] Daily discovery: sources → filter → dedupe → visa check → Postgres
-- [ ] Match scoring against a "proof bank" of the candidate's projects (LLM, with a reason for each score)
+- [x] Profile builder (PB): one verified evidence bank from CVs and a LinkedIn PDF, versioned
+- [x] Two-level memory: an event log, and lessons that take effect only once approved
+- [ ] Match scoring against the evidence bank (LLM, with a reason for each score)
 - [ ] Review queue with optional 👍/👎 feedback, fed back into scoring
 - [ ] Cover-letter and outreach drafts with a human-approval step (LangGraph interrupt)
 - [ ] Application tracker and follow-up nudges
@@ -72,6 +182,7 @@ cp .env.example .env            # fill in what you need; .env is never committed
 set -a && source .env && set +a
 pip install pre-commit && pre-commit install   # secret scan before every commit
 pytest                         # offline tests
+# database tests too: ACHILLES_TEST_DATABASE_URL=postgresql://... pytest  (a throwaway database)
 achilles run --dry-run         # live sources, no database; prints a sample
 achilles validate-boards       # check every board in config/companies.yaml
 ```

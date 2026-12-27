@@ -16,10 +16,15 @@ dependencies = [
   "pyyaml>=6.0",
   "rapidfuzz>=3.9",
   "beautifulsoup4>=4.12",
+  "anthropic>=0.40",
+  "pypdf>=5.0",
+  "python-docx>=1.1",
+  "reportlab>=4.0",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+ui = ["streamlit>=1.40"]
 
 [project.scripts]
 achilles = "achilles.cli:main"

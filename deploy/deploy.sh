@@ -25,8 +25,8 @@ for ROLE in roles/secretmanager.secretAccessor roles/cloudsql.client roles/run.i
 done
 
 # 2. Secrets: required ones, plus optional ones only if you've created them.
-SECRETS="DB_PASSWORD=ACHILLES_DB_PASSWORD:latest,ADZUNA_APP_ID=ADZUNA_APP_ID:latest,ADZUNA_APP_KEY=ADZUNA_APP_KEY:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest"
-for OPT in GMAIL_USER GMAIL_APP_PASSWORD BRAVE_API_KEY; do
+SECRETS="DB_PASSWORD=ACHILLES_DB_PASSWORD:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest"
+for OPT in REED_API_KEY GMAIL_USER GMAIL_APP_PASSWORD BRAVE_API_KEY ADZUNA_APP_ID ADZUNA_APP_KEY; do
   if gcloud secrets describe "$OPT" >/dev/null 2>&1; then
     SECRETS="$SECRETS,$OPT=$OPT:latest"; echo "Optional secret found: $OPT"
   fi

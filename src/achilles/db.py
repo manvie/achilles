@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import psycopg
@@ -74,10 +75,41 @@ def conninfo() -> str:
     )
 
 
+MIGRATION_LOCK = 4_242_001  # any number; makes sure only one process changes tables at a time
+
+
+def _schemas() -> list[str]:
+    from achilles import cards, letters, match, memory
+    from achilles.profile import store as profile_store
+
+    return [SCHEMA, memory.SCHEMA, profile_store.SCHEMA, match.SCHEMA, letters.SCHEMA, cards.SCHEMA]
+
+
+def schema_version() -> str:
+    return hashlib.sha1("\n".join(_schemas()).encode()).hexdigest()[:16]
+
+
 def connect() -> psycopg.Connection:
+    """Open a connection, creating or updating tables only when the code's schema has changed.
+
+    Table changes (ALTER TABLE) lock the table, so running them on every connection made the UI
+    and a running job deadlock. Now they run once per schema change, one process at a time."""
     conn = psycopg.connect(conninfo())
+    version = schema_version()
     with conn.cursor() as cur:
-        cur.execute(SCHEMA)
+        cur.execute("CREATE TABLE IF NOT EXISTS schema_version (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT now())")
+        cur.execute("SELECT 1 FROM schema_version WHERE version = %s", (version,))
+        current = cur.fetchone() is not None
+    conn.commit()
+    if current:
+        return conn
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK,))
+        cur.execute("SELECT 1 FROM schema_version WHERE version = %s", (version,))
+        if cur.fetchone() is None:  # another process may have just done it
+            for sql in _schemas():
+                cur.execute(sql)
+            cur.execute("INSERT INTO schema_version (version) VALUES (%s)", (version,))
     conn.commit()
     return conn
 
@@ -99,6 +131,14 @@ def log_run(conn: psycopg.Connection, started_at, stats: dict, errors: list) -> 
     with conn.cursor() as cur:
         cur.execute("INSERT INTO runs (started_at, stats, errors) VALUES (%s, %s, %s)",
                     (started_at, json.dumps(stats), json.dumps(errors)))
+    conn.commit()
+
+
+def add_run_stats(conn: psycopg.Connection, extra: dict) -> None:
+    """Merge more stats (e.g. job cards) into the latest run's log row."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE runs SET stats = COALESCE(stats, '{}'::jsonb) || %s::jsonb "
+                    "WHERE id = (SELECT max(id) FROM runs)", (json.dumps(extra),))
     conn.commit()
 
 

@@ -1,0 +1,6 @@
+# Private app: no usage reporting, no Deploy button.
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

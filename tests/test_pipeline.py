@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from achilles import filters, sponsors
 from achilles.config import SearchConfig
 from achilles.models import Job
-from achilles.sources import adzuna, arbeitnow, ats, guess_country
+from achilles.sources import adzuna, arbeitnow, ats, guess_country, reed
 
 CFG = SearchConfig.load()
 NOW = datetime.now(timezone.utc)
@@ -34,6 +34,17 @@ def test_adzuna_parse():
                             "location": {"display_name": "London, UK"}, "salary_min": 90000}]}
     [j] = adzuna.parse(payload, country="gb")
     assert j.title == "NLP Scientist" and j.source == "adzuna:gb" and j.salary_min == 90000
+
+
+def test_reed_parse():
+    payload = {"results": [{"jobId": 5521, "employerName": "Wise", "jobTitle": "Lead Data Scientist",
+                            "locationName": "London", "minimumSalary": 95000.0, "maximumSalary": 120000.0,
+                            "date": "22/12/2026", "jobUrl": "https://www.reed.co.uk/jobs/lead-data-scientist/5521",
+                            "jobDescription": "<p>Lead our ML research lab...</p>"}]}
+    [j] = reed.parse(payload)
+    assert (j.source, j.company, j.country, j.salary_min) == ("reed", "Wise", "gb", 95000.0)
+    assert j.posted_at.date().isoformat() == "2026-12-22" and j.description == "Lead our ML research lab..."
+    assert reed._date("not a date") is None
 
 
 def test_ats_parsers():
