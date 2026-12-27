@@ -219,12 +219,22 @@ def nice(v) -> str:
 
 
 def main_tab() -> None:
+    view = st.radio("View", ["Today's matches", "All jobs", "My applications"], horizontal=True,
+                    label_visibility="collapsed", key="main-view")
+    if view == "Today's matches":
+        today_view()
+    elif view == "All jobs":
+        all_jobs_view()
+    else:
+        applications_view()
+
+
+def today_view() -> None:
     from achilles import cards
 
     with conn() as c:
         top = cards.daily(c, n=10)
         waiting = cards.unscored(c)
-        applied = cards.by_status(c, "applied")
         with c.cursor() as cur:
             cur.execute("SELECT COALESCE(SUM(array_length(fingerprints, 1)), 0) FROM card_batches WHERE status = 'submitted'")
             pending = cur.fetchone()[0]
@@ -234,77 +244,171 @@ def main_tab() -> None:
     d.metric("Cards still being made", pending)
     if pending and st.button("Collect finished job cards"):
         with conn() as c, st.spinner("Collecting..."):
-            profile = store.load_profile(c)
-            cards.collect_pending(c, get_llm(), profile)
+            cards.collect_pending(c, get_llm(), store.load_profile(c))
         st.rerun()
-
     if not top:
         st.info("No scored matches yet. Job cards are made in the morning run, or with `achilles cards`.")
     for r in top:
-        job_card(r)
-
+        job_card(r, where="top")
     if waiting:
         with st.expander(f"Jobs without a description ({len(waiting)}): open the link, paste into CL to check"):
             for r in waiting:
-                st.markdown(f"- [{r['title']}](<{r['url']}>) · {r['company']} · {r['location'] or ''} · {r['source']}")
-    if applied:
-        with st.expander(f"Applied ({len(applied)})"):
-            for r in applied:
-                st.markdown(f"- [{r['title']}](<{r['url']}>) · {r['company']} · {r['verdict'] or ''}")
+                job_card(r, where="wait", compact=True)
 
 
-def job_card(r: dict) -> None:
+def all_jobs_view() -> None:
     from achilles import cards
 
-    c = (r["card"] or {}).get("card", {})
+    f1, f2, f3, f4 = st.columns([1.2, 2.2, 1.6, 1])
+    days = f1.selectbox("First seen", [1, 3, 7, 14, 30], index=2, format_func=lambda d: f"last {d} day(s)")
+    verdicts = f2.multiselect("Verdict", ["Apply", "Apply (stretch)", "Skip", "Unscored", "Not carded yet"],
+                              placeholder="All verdicts")
+    text = f3.text_input("Search", placeholder="title, company or city")
+    hidden = f4.checkbox("Show hidden", help="Jobs you marked 'Not for me', and fully remote ones")
+    limit = st.session_state.get("browse-limit", 30)
+    with conn() as c:
+        rows = cards.browse(c, days=days, verdicts=verdicts, text=text, show_hidden=hidden, limit=limit)
+    st.caption(f"{len(rows)} job(s) shown")
+    for r in rows:
+        job_card(r, where="all", compact=True)
+    if len(rows) == limit and st.button("Show more"):
+        st.session_state["browse-limit"] = limit + 30
+        st.rerun()
+
+
+def applications_view() -> None:
+    from achilles import cards
+
+    with conn() as c:
+        rows = cards.applications(c)
+    if not rows:
+        st.info("Nothing yet. Press 'Applied' on any job to track it here.")
+        return
+    counts = {s: sum(r["status"] == s for r in rows) for s in cards.APPLICATION_STAGES}
+    st.caption(" · ".join(f"{s.capitalize()}: {n}" for s, n in counts.items()))
+    for r in rows:
+        with st.container(border=True):
+            left, right = st.columns([4, 1.4])
+            left.markdown(f"**[{r['title']}](<{r['url']}>)** · {r['company']} · {r['location'] or ''}  \n"
+                          f"{r['verdict'] or 'not carded'}"
+                          + (f" · {r['score']:.0f}/100" if r["score"] is not None else ""))
+            stage = right.selectbox("Stage", cards.APPLICATION_STAGES, index=cards.APPLICATION_STAGES.index(r["status"]),
+                                    key=f"app-stage{r['fingerprint']}", label_visibility="collapsed")
+            if stage != r["status"]:
+                with conn() as c:
+                    cards.set_status(c, r["fingerprint"], stage)
+                st.rerun()
+
+
+def feedback_bar(r: dict, where: str) -> None:
+    """Like / Not for me (with a reason) / Applied / Write a letter, on any job."""
+    from achilles import cards
+
+    k = f"{where}-{r['fingerprint']}"
+    liked, disliked = r.get("feedback") == "like", r.get("feedback") == "dislike"
+    applied = r.get("status") in cards.APPLICATION_STAGES
+    state = ("You liked this" if liked else f"Not for me: {r.get('feedback_reason') or 'no reason'}" if disliked
+             else r["status"].capitalize() if applied else "")
+    b1, b2, b3, b4, b5 = st.columns([1, 1.4, 1, 1.4, 2.2])
+    if b1.button("Liked" if liked else "Like", key=f"fb-like-{k}", type="primary" if liked else "secondary"):
+        with conn() as c:
+            cards.give_feedback(c, r["fingerprint"], "clear" if liked else "like")
+        st.rerun()
+    if disliked or r.get("status") == "filtered_remote":
+        if b2.button("Undo", key=f"fb-undo-{k}"):
+            with conn() as c:
+                cards.give_feedback(c, r["fingerprint"], "clear")
+            st.rerun()
+    else:
+        with b2.popover("Not for me"):
+            reason = st.radio("Why?", cards.DISLIKE_REASONS, key=f"fb-why-{k}")
+            note = st.text_input("Anything else? (optional)", key=f"fb-note-{k}")
+            if st.button("Hide this job", key=f"fb-dis-{k}", type="primary"):
+                with conn() as c:
+                    cards.give_feedback(c, r["fingerprint"], "dislike", f"{reason}: {note}" if note else reason)
+                st.toast(f"Hidden ({reason}). Find it again under All jobs, Show hidden.")
+                st.rerun()
+    if b3.button("Applied", key=f"fb-app-{k}", disabled=applied):
+        with conn() as c:
+            cards.set_status(c, r["fingerprint"], "applied")
+        st.rerun()
+    if b4.button("Write a letter", key=f"fb-cl-{k}"):
+        st.session_state.cl_job = r["fingerprint"]
+        st.success("Ready in the CL tab.")
+    if state:
+        b5.caption(state)
+
+
+def job_card(r: dict, where: str, compact: bool = False) -> None:
+    c = (r.get("card") or {}).get("card", {})
     with st.container(border=True):
-        VERDICT_STYLE.get(r["verdict"], st.info)(
-            f"**{r['verdict']}** · {r['score']:.0f}/100 · **{r['title']}**, {r['company']}, {r['location'] or ''}")
-        facts = [nice(c.get("work_mode")), c.get("office_days"), c.get("salary"), c.get("industry"),
-                 nice(c.get("contract")), nice(c.get("people_manager")), c.get("years_experience")]
-        st.markdown(" · ".join(f for f in facts if f and f != "unclear"))
-        spons = f"advert: {nice(c.get('sponsorship', 'not_stated'))}, register: {r['sponsor_status']}"
-        extra = [f"**Sponsorship** {spons}"]
-        if c.get("relocation"):
-            extra.append(f"**Relocation** {c['relocation']}")
-        if c.get("closing_date"):
-            extra.append(f"**Closes** {c['closing_date']}")
-        st.markdown("  \n".join(extra))
-        if c.get("agency"):
-            st.caption("Posted by an agency: the sponsor check is about the agency, not the employer.")
+        verdict, score = r.get("verdict"), r.get("score")
+        head = f"**{r['title']}**, {r['company']}, {r['location'] or ''}"
+        if compact:
+            label = verdict or "Not carded yet"
+            st.markdown(f"{head}  \n{label}{f' · {score:.0f}/100' if score is not None else ''} · {r['source']} · "
+                        f"first seen {r['first_seen_at']:%d %b} · [advert](<{r['url']}>)")
+        else:
+            VERDICT_STYLE.get(verdict, st.info)(f"**{verdict}** · {score:.0f}/100 · {head}")
+        if c:
+            card_body(r, c, compact)
+        feedback_bar(r, where)
+
+
+def card_body(r: dict, c: dict, compact: bool) -> None:
+    facts = [nice(c.get("work_mode")), c.get("office_days"), c.get("salary"), c.get("industry"),
+             nice(c.get("contract")), nice(c.get("people_manager")), c.get("years_experience")]
+    line = " · ".join(f for f in facts if f and f != "unclear")
+    if compact:
+        with st.expander("Job card"):
+            card_details(r, c, line)
+        return
+    st.markdown(line)
+    extra = [f"**Sponsorship** advert: {nice(c.get('sponsorship', 'not_stated'))}, register: {r['sponsor_status']}"]
+    if c.get("relocation"):
+        extra.append(f"**Relocation** {c['relocation']}")
+    if c.get("closing_date"):
+        extra.append(f"**Closes** {c['closing_date']}")
+    st.markdown("  \n".join(extra))
+    if c.get("agency"):
+        st.caption("Posted by an agency: the sponsor check is about the agency, not the employer.")
+    for bl in c.get("blockers", []):
+        st.error(f"Blocker ({bl['kind']}): \"{bl['quote']}\"")
+    left, right = st.columns(2)
+    left.markdown("**Why it fits**\n\n" + ("\n".join(f"- {x['text']}" for x in c.get("good_match", [])) or "-"))
+    right.markdown("**Watch out**\n\n" + ("\n".join(f"- {x['text']}" for x in c.get("bad_match", [])) or "-"))
+    with st.expander("Details"):
+        card_details(r, c, "")
+
+
+def card_details(r: dict, c: dict, line: str) -> None:
+    if line:
+        st.markdown(line)
+        st.markdown(f"**Sponsorship** advert: {nice(c.get('sponsorship', 'not_stated'))}, register: {r['sponsor_status']}")
+        good = "; ".join(x["text"] for x in c.get("good_match", []))
+        bad = "; ".join(x["text"] for x in c.get("bad_match", []))
+        if good:
+            st.markdown(f"**Why it fits** {good}")
+        if bad:
+            st.markdown(f"**Watch out** {bad}")
         for bl in c.get("blockers", []):
-            st.error(f"Blocker ({bl['kind']}): \"{bl['quote']}\"")
-        left, right = st.columns(2)
-        left.markdown("**Why it fits**\n\n" + ("\n".join(f"- {x['text']}" for x in c.get("good_match", [])) or "-"))
-        right.markdown("**Watch out**\n\n" + ("\n".join(f"- {x['text']}" for x in c.get("bad_match", [])) or "-"))
-        with st.expander("Details"):
-            reqs = c.get("requirements", [])
-            st.markdown("**Required skills**\n\n" + "\n".join(
-                f"- {RATING_MARK.get(q['rating'], q['rating'])} · {q['text']}{' (essential)' if q['essential'] else ''}"
-                for q in reqs))
-            rows = [("Send", c.get("cv_version")), ("Tech stack", ", ".join(c.get("tech_stack", []))),
-                    ("Selection stages", c.get("selection_stages")), ("Benefits", "; ".join(c.get("benefits", []))),
-                    ("Language", c.get("language")), ("Clearance", c.get("clearance")),
-                    ("Team", c.get("team_size")), ("Where", c.get("work_mode_quote"))]
-            st.markdown("  \n".join(f"**{k}** {v}" for k, v in rows if v))
-            if c.get("culture_signals"):
-                st.markdown("**Culture, in the advert's words** " + "; ".join(f"“{q}”" for q in c["culture_signals"]))
-            if c.get("red_flags"):
-                st.markdown("**Possible red flags** " + "; ".join(f"“{q}”" for q in c["red_flags"]))
-            st.markdown(f"[Open the advert](<{r['url']}>)")
-        k = r["fingerprint"]
-        b1, b2, b3, _ = st.columns([1.3, 1, 1.3, 2])
-        if b1.button("Write a letter", key=f"main-cl{k}"):
-            st.session_state.cl_job = k
-            st.success("Ready in the CL tab.")
-        if b2.button("Applied", key=f"main-ap{k}"):
-            with conn() as cn:
-                cards.set_status(cn, k, "applied")
-            st.rerun()
-        if b3.button("Not interested", key=f"main-no{k}"):
-            with conn() as cn:
-                cards.set_status(cn, k, "dismissed")
-            st.rerun()
+            st.markdown(f"**Blocker ({bl['kind']})** \"{bl['quote']}\"")
+    reqs = c.get("requirements", [])
+    if reqs:
+        st.markdown("**Required skills**\n\n" + "\n".join(
+            f"- {RATING_MARK.get(q['rating'], q['rating'])} · {q['text']}{' (essential)' if q['essential'] else ''}"
+            for q in reqs))
+    rows = [("Send", c.get("cv_version")), ("Tech stack", ", ".join(c.get("tech_stack", []))),
+            ("Selection stages", c.get("selection_stages")), ("Benefits", "; ".join(c.get("benefits", []))),
+            ("Relocation", c.get("relocation") if line else ""), ("Closes", c.get("closing_date") if line else ""),
+            ("Language", c.get("language")), ("Clearance", c.get("clearance")),
+            ("Team", c.get("team_size")), ("Where", c.get("work_mode_quote"))]
+    st.markdown("  \n".join(f"**{k}** {v}" for k, v in rows if v))
+    if c.get("culture_signals"):
+        st.markdown("**Culture, in the advert's words** " + "; ".join(f"“{q}”" for q in c["culture_signals"]))
+    if c.get("red_flags"):
+        st.markdown("**Possible red flags** " + "; ".join(f"“{q}”" for q in c["red_flags"]))
+    st.markdown(f"[Open the advert](<{r['url']}>)")
 
 
 VERDICT_STYLE = {"Apply": st.success, "Apply (stretch)": st.warning, "Skip": st.error}

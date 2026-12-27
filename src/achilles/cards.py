@@ -24,7 +24,7 @@ from typing import Literal
 
 import psycopg
 from psycopg.rows import dict_row
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from achilles import memory
 from achilles.match import Advert, Blocker, Match, MatchDraft, Requirement, check
@@ -40,6 +40,9 @@ SCHEMA = """
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS card JSONB;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS verdict TEXT;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS carded_at TIMESTAMPTZ;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS feedback TEXT;          -- like | dislike
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS feedback_reason TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS feedback_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS card_batches (
     batch_id     TEXT PRIMARY KEY,
     fingerprints TEXT[] NOT NULL,
@@ -48,6 +51,81 @@ CREATE TABLE IF NOT EXISTS card_batches (
     collected_at TIMESTAMPTZ
 );
 """
+
+
+# ---- tidying what the model returns ------------------------------------------------
+# Haiku sometimes wraps a value in extra quotes ('"not_stated"'), sends a list as a JSON string,
+# uses a word outside the allowed set ('traineeship') or leaves out a field. Tidy these before
+# validating, so one sloppy field doesn't lose the whole card. Anything still invalid is re-asked once.
+
+CHOICES = {
+    "work_mode": ({"onsite", "hybrid", "remote", "unclear"}, "unclear",
+                  {"on_site": "onsite", "office": "onsite", "in_office": "onsite", "office_based": "onsite",
+                   "fully_remote": "remote", "remote_first": "remote", "flexible": "hybrid"}),
+    "sponsorship": ({"offered", "not_offered", "not_stated"}, "not_stated",
+                    {"yes": "offered", "available": "offered", "no": "not_offered", "not_available": "not_offered",
+                     "unclear": "not_stated", "unknown": "not_stated"}),
+    "contract": ({"permanent", "fixed_term", "contract", "unclear"}, "unclear",
+                 {"full_time": "permanent", "perm": "permanent", "temporary": "fixed_term", "temp": "fixed_term",
+                  "traineeship": "fixed_term", "internship": "fixed_term", "apprenticeship": "fixed_term",
+                  "freelance": "contract", "contractor": "contract", "interim": "contract"}),
+    "people_manager": ({"individual_contributor", "people_manager", "unclear"}, "unclear",
+                       {"ic": "individual_contributor", "no": "individual_contributor",
+                        "manager": "people_manager", "yes": "people_manager"}),
+}
+RATINGS = {"strong", "partial", "gap", "unknown"}
+BLOCKER_KINDS = {"sponsorship", "clearance", "location", "language", "other"}
+LIST_FIELDS = {"benefits", "tech_stack", "culture_signals", "red_flags", "requirements", "blockers",
+               "good_match", "bad_match"}
+
+
+def unquote(v):
+    """'"x"' -> 'x', recursively through lists and dicts."""
+    if isinstance(v, str):
+        s = v.strip()
+        while len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+            s = s[1:-1].strip()
+        return s
+    if isinstance(v, list):
+        return [unquote(x) for x in v]
+    if isinstance(v, dict):
+        return {k: unquote(x) for k, x in v.items()}
+    return v
+
+
+def choose(value, allowed: set[str], default: str, synonyms: dict[str, str] | None = None) -> str:
+    key = re.sub(r"[\s-]+", "_", str(value or "").strip().lower())
+    key = (synonyms or {}).get(key, key)
+    return key if key in allowed else default
+
+
+def tidy_card(data):
+    if not isinstance(data, dict):
+        return data
+    d = {k: unquote(v) for k, v in data.items()}
+    for k in LIST_FIELDS:
+        v = d.get(k)
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                v = [v] if v and k in {"benefits", "tech_stack", "culture_signals", "red_flags"} else []
+            d[k] = unquote(v) if isinstance(v, list) else []
+    for k, (allowed, default, syn) in CHOICES.items():
+        d[k] = choose(d.get(k), allowed, default, syn)
+    if isinstance(d.get("agency"), str):
+        d["agency"] = d["agency"].strip().lower() in ("true", "yes", "1")
+    for r in d.get("requirements") or []:
+        if isinstance(r, dict):
+            r["rating"] = choose(r.get("rating"), RATINGS, "unknown")
+            if isinstance(r.get("essential"), str):
+                r["essential"] = r["essential"].strip().lower() in ("true", "yes", "1", "essential", "required")
+    for b in d.get("blockers") or []:
+        if isinstance(b, dict):
+            b["kind"] = choose(b.get("kind"), BLOCKER_KINDS, "other")
+    d.setdefault("industry", "")
+    d.setdefault("cv_version", "")  # the matcher falls back to her first CV version
+    return d
 
 
 class Reason(BaseModel):
@@ -86,6 +164,11 @@ class JobCard(BaseModel):
     cv_version: str = Field(description="Best CV version for this job, from the list")
     good_match: list[Reason] = Field(default_factory=list, description="2-3 reasons this suits her, citing facts")
     bad_match: list[Reason] = Field(default_factory=list, description="1-3 reasons it may not, honestly")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _tidy(cls, data):
+        return tidy_card(data)
 
 
 SYSTEM = """You turn one job advert into a structured card for a job seeker, and judge how well it fits her.
@@ -211,6 +294,21 @@ def _apply(conn, profile: Profile, job: dict, card: JobCard) -> str:
     return status
 
 
+RETRY_MAX = 30  # jobs re-asked one at a time (full price) when their batch result is invalid
+
+
+def card_one(llm, system: str, job: dict, tries: int = 2):
+    """One synchronous card call, asked again once if the answer is still invalid. Returns (card, usage)."""
+    last = None
+    for _ in range(tries):
+        try:
+            return llm.structured(system=system, prompt=user_prompt(job), schema=JobCard,
+                                  role="fast", max_tokens=3000, cache_system=True)
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    raise last
+
+
 def card_jobs(conn: psycopg.Connection, llm, profile: Profile, *, mode: str = "batch", wait_minutes: float = 20,
               days: int = 3, http=None, reed_key: str | None = None, poll_seconds: int = 30) -> dict:
     """Card every new job that passed the filters. Returns stats for the run log."""
@@ -230,8 +328,7 @@ def card_jobs(conn: psycopg.Connection, llm, profile: Profile, *, mode: str = "b
         total = None
         for job in describable:
             try:
-                card, usage = llm.structured(system=system, prompt=user_prompt(job), schema=JobCard,
-                                             role="fast", max_tokens=3000, cache_system=True)
+                card, usage = card_one(llm, system, job)
             except Exception as exc:  # noqa: BLE001 - one bad job must not stop the rest
                 log.warning("card %s: %s", job["fingerprint"], exc)
                 stats["failed"] += 1
@@ -275,16 +372,35 @@ def collect_pending(conn: psycopg.Connection, llm, profile: Profile) -> dict:
             cur.execute("SELECT fingerprint, company, title, location, COALESCE(description, '') AS description "
                         "FROM jobs WHERE fingerprint = ANY(%s)", (fingerprints,))
             jobs = {r["fingerprint"]: r for r in cur.fetchall()}
-        total = None
+        total, retry = None, []
         for fp, (card, usage, err) in results.items():
             if usage:
                 total = usage if total is None else total + usage
-            if card is None or fp not in jobs:
-                log.warning("card %s: %s", fp, err or "job missing")
+            if fp not in jobs:
+                log.warning("card %s: job missing", fp)
                 stats["failed"] += 1
+                continue
+            if card is None:
+                retry.append(fp)
                 continue
             stats["carded"] += 1
             stats["remote_set_aside"] += _apply(conn, profile, jobs[fp], card) == "filtered_remote"
+        if retry:
+            system = system_prompt(profile, memory.prompt_block(conn, "main"))
+            for i, fp in enumerate(retry):
+                if i >= RETRY_MAX:
+                    stats["failed"] += len(retry) - RETRY_MAX  # left uncarded: the next run picks them up
+                    break
+                try:
+                    card, usage = card_one(llm, system, jobs[fp], tries=1)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("card %s: still invalid after a retry: %s", fp, exc)
+                    stats["failed"] += 1
+                    continue
+                total = usage if total is None else total + usage
+                stats["carded"] += 1
+                stats["retried"] = stats.get("retried", 0) + 1
+                stats["remote_set_aside"] += _apply(conn, profile, jobs[fp], card) == "filtered_remote"
         with conn.cursor() as cur:
             cur.execute("UPDATE card_batches SET status = 'collected', collected_at = now() WHERE batch_id = %s",
                         (batch_id,))
@@ -305,8 +421,7 @@ def _merge(into: dict, other: dict) -> None:
 def daily(conn: psycopg.Connection, n: int = 10, days: int = 7) -> list[dict]:
     """The best new matches: Apply first, then Apply (stretch), by score."""
     with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute("""SELECT fingerprint, company, title, location, url, sponsor_status, first_seen_at,
-                              score, verdict, card, source
+        cur.execute(f"""SELECT {COLUMNS}
                        FROM jobs WHERE status = 'new' AND verdict IN ('Apply', 'Apply (stretch)')
                          AND carded_at > now() - make_interval(days => %s)
                        ORDER BY (verdict = 'Apply') DESC, score DESC, first_seen_at DESC LIMIT %s""", (days, n))
@@ -315,10 +430,72 @@ def daily(conn: psycopg.Connection, n: int = 10, days: int = 7) -> list[dict]:
 
 def unscored(conn: psycopg.Connection, days: int = 7, limit: int = 50) -> list[dict]:
     with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute("""SELECT fingerprint, company, title, location, url, source, first_seen_at FROM jobs
+        cur.execute(f"""SELECT {COLUMNS} FROM jobs
                        WHERE status = 'new' AND verdict = 'Unscored' AND carded_at > now() - make_interval(days => %s)
                        ORDER BY first_seen_at DESC LIMIT %s""", (days, limit))
         return cur.fetchall()
+
+
+DISLIKE_REASONS = ["Wrong seniority", "Wrong domain or industry", "Not ML or AI enough", "Location or office days",
+                   "No sponsorship", "Agency or spam", "Company", "Salary", "Other"]
+APPLICATION_STAGES = ["applied", "interviewing", "offer", "rejected"]
+HIDDEN = ("dismissed", "filtered_remote")
+COLUMNS = """fingerprint, company, title, location, url, sponsor_status, first_seen_at, last_seen_at, score, verdict,
+             card, source, status, feedback, feedback_reason"""
+
+
+def browse(conn: psycopg.Connection, *, days: int = 7, verdicts: list[str] | None = None, text: str = "",
+           show_hidden: bool = False, limit: int = 50, offset: int = 0) -> list[dict]:
+    """Every collected job, newest first, with filters. Hidden = dismissed or fully remote."""
+    sql = [f"SELECT {COLUMNS} FROM jobs WHERE first_seen_at > now() - make_interval(days => %s)"]
+    args: list = [days]
+    if verdicts:
+        sql.append("AND COALESCE(verdict, 'Not carded yet') = ANY(%s)"); args.append(verdicts)
+    if text:
+        sql.append("AND (title ILIKE %s OR company ILIKE %s OR location ILIKE %s)"); args += [f"%{text}%"] * 3
+    if not show_hidden:
+        sql.append("AND status NOT IN ('dismissed', 'filtered_remote')")
+    sql.append("ORDER BY first_seen_at DESC, score DESC NULLS LAST LIMIT %s OFFSET %s"); args += [limit, offset]
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(" ".join(sql), args)
+        return cur.fetchall()
+
+
+def applications(conn: psycopg.Connection) -> list[dict]:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(f"""SELECT {COLUMNS} FROM jobs WHERE status = ANY(%s)
+                        ORDER BY array_position(%s::text[], status), last_seen_at DESC""",
+                    (APPLICATION_STAGES, APPLICATION_STAGES))
+        return cur.fetchall()
+
+
+def _job_payload(cur, fingerprint: str) -> dict:
+    cur.execute("""SELECT company, title, verdict, score, source, card->'card'->>'industry',
+                          card->'card'->>'work_mode', status FROM jobs WHERE fingerprint = %s""", (fingerprint,))
+    row = cur.fetchone()
+    if not row:
+        raise ValueError(f"no job {fingerprint}")
+    keys = ["company", "title", "verdict", "score", "source", "industry", "work_mode", "previous_status"]
+    return dict(zip(keys, row))
+
+
+def give_feedback(conn: psycopg.Connection, fingerprint: str, kind: str, reason: str = "") -> None:
+    """Like, dislike (with a reason) or clear. A dislike also hides the job from lists.
+    Every choice is logged: it is the main signal for the agent's weekly lessons."""
+    if kind not in ("like", "dislike", "clear"):
+        raise ValueError(kind)
+    with conn.cursor() as cur:
+        payload = _job_payload(cur, fingerprint)
+        if kind == "clear":
+            cur.execute("""UPDATE jobs SET feedback = NULL, feedback_reason = NULL, feedback_at = now(),
+                           status = CASE WHEN status = 'dismissed' THEN 'new' ELSE status END
+                           WHERE fingerprint = %s""", (fingerprint,))
+        else:
+            cur.execute("""UPDATE jobs SET feedback = %s, feedback_reason = %s, feedback_at = now(),
+                           status = CASE WHEN %s = 'dislike' AND status = 'new' THEN 'dismissed' ELSE status END
+                           WHERE fingerprint = %s""", (kind, reason or None, kind, fingerprint))
+    event = {"like": "main.job_liked", "dislike": "main.job_disliked", "clear": "main.feedback_cleared"}[kind]
+    memory.log_event(conn, "main", event, fingerprint, {**payload, "reason": reason})
 
 
 def by_status(conn: psycopg.Connection, status: str, limit: int = 100) -> list[dict]:
@@ -329,13 +506,8 @@ def by_status(conn: psycopg.Connection, status: str, limit: int = 100) -> list[d
 
 
 def set_status(conn: psycopg.Connection, fingerprint: str, status: str, note: str = "") -> None:
-    """Her decisions (applied, not interested) are the main signal for Main's weekly lessons."""
+    """Application stages and hiding. Logged for the weekly lessons (e.g. which jobs reach interview)."""
     with conn.cursor() as cur:
-        cur.execute("SELECT company, title, verdict, score, card->'card'->>'industry' FROM jobs WHERE fingerprint = %s",
-                    (fingerprint,))
-        row = cur.fetchone()
+        payload = _job_payload(cur, fingerprint)
         cur.execute("UPDATE jobs SET status = %s WHERE fingerprint = %s", (status, fingerprint))
-    company, title, verdict, score, industry = row or (None, None, None, None, None)
-    memory.log_event(conn, "main", f"main.job_{status}", fingerprint,
-                     {"company": company, "title": title, "verdict": verdict, "score": score,
-                      "industry": industry, "note": note})
+    memory.log_event(conn, "main", f"main.job_{status}", fingerprint, {**payload, "note": note})

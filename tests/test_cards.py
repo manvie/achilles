@@ -1,5 +1,6 @@
 """Job cards. Offline checks first; the batch flow needs a throwaway Postgres."""
 
+import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -174,3 +175,69 @@ def test_decisions_are_logged_for_lessons(conn):
     conn.commit()
     assert [r["fingerprint"] for r in cards.by_status(conn, "applied")] == [fp]
     assert memory.seen(conn, "main.job_applied", fp)
+
+
+@needs_db
+def test_feedback_hides_dislikes_logs_reasons_and_can_be_undone(conn):
+    p = store.load_profile(conn)
+    cards.card_jobs(conn, FakeBatchLLM(fakes()), p, mode="sync")
+    fp = cards.daily(conn)[0]["fingerprint"]
+    cards.give_feedback(conn, fp, "dislike", "Wrong seniority")
+    conn.commit()
+    assert fp not in [r["fingerprint"] for r in cards.daily(conn)]
+    assert fp not in [r["fingerprint"] for r in cards.browse(conn)]
+    hidden = [r for r in cards.browse(conn, show_hidden=True) if r["fingerprint"] == fp][0]
+    assert (hidden["feedback"], hidden["feedback_reason"]) == ("dislike", "Wrong seniority")
+    event = memory.events(conn, kinds=["main.job_disliked"])[0]
+    assert event["payload"]["reason"] == "Wrong seniority" and event["payload"]["industry"] == "banking"
+
+    cards.give_feedback(conn, fp, "clear")
+    cards.give_feedback(conn, fp, "like")
+    conn.commit()
+    assert [r for r in cards.daily(conn) if r["fingerprint"] == fp][0]["feedback"] == "like"
+
+
+@needs_db
+def test_browse_filters_and_application_stages(conn):
+    p = store.load_profile(conn)
+    cards.card_jobs(conn, FakeBatchLLM(fakes()), p, mode="sync")
+    assert {r["verdict"] for r in cards.browse(conn, verdicts=["Unscored"])} == {"Unscored"}
+    assert [r["company"] for r in cards.browse(conn, text="Zeta")] == ["Zeta"]
+    assert all(r["status"] != "filtered_remote" for r in cards.browse(conn))
+    fp = cards.daily(conn)[0]["fingerprint"]
+    cards.set_status(conn, fp, "applied")
+    cards.set_status(conn, fp, "interviewing")
+    conn.commit()
+    assert [(r["fingerprint"], r["status"]) for r in cards.applications(conn)] == [(fp, "interviewing")]
+    assert memory.seen(conn, "main.job_interviewing", fp)
+
+
+def test_tidy_fixes_the_sloppy_answers_seen_in_real_runs():
+    raw = json.loads(card().model_dump_json())
+    raw.update(sponsorship='"not_stated"', contract="traineeship", people_manager='"individual_contributor"')
+    del raw["work_mode"], raw["cv_version"]
+    raw["tech_stack"] = '["Python", "SQL"]'
+    raw["requirements"][0]["rating"] = "Strong"
+    tidy = cards.JobCard.model_validate(raw)
+    assert (tidy.sponsorship, tidy.contract, tidy.people_manager) == ("not_stated", "fixed_term",
+                                                                      "individual_contributor")
+    assert tidy.work_mode == "unclear" and tidy.cv_version == "" and tidy.tech_stack == ["Python", "SQL"]
+    assert tidy.requirements[0].rating == "strong"
+    with pytest.raises(Exception):  # no requirements at all can't be tidied: it gets re-asked
+        cards.JobCard.model_validate({k: v for k, v in raw.items() if k != "requirements"})
+
+
+@needs_db
+def test_invalid_batch_results_are_asked_again_one_at_a_time(conn):
+    class Sloppy(FakeBatchLLM):
+        def batch_results(self, batch_id, schema):
+            out = super().batch_results(batch_id, schema)
+            first = next(iter(out))
+            out[first] = (None, out[first][1], "invalid: requirements missing")
+            return out
+
+    p = store.load_profile(conn)
+    llm = Sloppy(fakes())
+    stats = cards.card_jobs(conn, llm, p, wait_minutes=0, poll_seconds=0)
+    assert stats["carded"] == 4 and stats["retried"] == 1 and stats["failed"] == 0
+    assert len(llm.sync_calls) == 1

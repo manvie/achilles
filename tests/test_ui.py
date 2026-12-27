@@ -130,3 +130,47 @@ def test_main_tab_shows_the_daily_ten_and_records_decisions(seeded, monkeypatch)
     assert {m.label: m.value for m in at.metric}["Today's matches"] == "1"
     with psycopg.connect(DB_URL) as c:
         assert len(cards.by_status(c, "applied")) == 1
+
+
+def _carded_app(monkeypatch):
+    from achilles import cards, db
+    from test_cards import FakeBatchLLM, fakes, job, JOB
+
+    with db.connect() as c:
+        db.store(c, [job("ML Engineer", JOB["description"]), job("AI Engineer", JOB["description"], company="Zeta"),
+                     job("Data Scientist", "", company="Delta")])
+        cards.card_jobs(c, FakeBatchLLM(fakes()), store.load_profile(c), mode="sync")
+        c.commit()
+    return run()
+
+
+def test_like_and_dislike_with_a_reason(seeded, monkeypatch):
+    from achilles import cards
+
+    at = _carded_app(monkeypatch)
+    next(b for b in at.button if b.label == "Like").click().run()
+    assert not at.exception, at.exception
+    assert any(b.label == "Liked" for b in at.button)
+
+    why = next(r for r in at.radio if r.key and r.key.startswith("fb-why-top-"))
+    why.set_value("Agency or spam")
+    next(b for b in at.button if b.key == "fb-dis-" + why.key[len("fb-why-"):]).click().run()
+    assert not at.exception, at.exception
+    with psycopg.connect(DB_URL) as c:
+        hidden = [r for r in cards.browse(c, show_hidden=True) if r["feedback"] == "dislike"]
+        assert len(hidden) == 1 and hidden[0]["feedback_reason"] == "Agency or spam"
+        assert {m.label: m.value for m in at.metric}["Today's matches"] == "1"
+
+
+def test_all_jobs_and_applications_views(seeded, monkeypatch):
+    at = _carded_app(monkeypatch)
+    at.radio(key="main-view").set_value("All jobs").run()
+    assert not at.exception, at.exception
+    assert any("3 job(s) shown" in c.value for c in at.caption)
+    next(b for b in at.button if b.key and b.key.startswith("fb-app-all-")).click().run()
+    at.radio(key="main-view").set_value("My applications").run()
+    assert not at.exception, at.exception
+    stage = next(s for s in at.selectbox if s.key and s.key.startswith("app-stage"))
+    stage.set_value("interviewing").run()
+    assert not at.exception, at.exception
+    assert any("Interviewing: 1" in c.value for c in at.caption)
