@@ -174,3 +174,11 @@ def test_all_jobs_and_applications_views(seeded, monkeypatch):
     stage.set_value("interviewing").run()
     assert not at.exception, at.exception
     assert any("Interviewing: 1" in c.value for c in at.caption)
+
+
+def test_advert_links_always_offer_a_search():
+    from achilles.ui.links import advert_links
+
+    both = advert_links({"title": "AI Lead", "company": "Acme", "url": "https://www.arbeitnow.com/jobs/x-1"})
+    assert "Open the advert" in both and "google.com/search?q=%22AI+Lead%22+Acme+job" in both
+    assert "Open the advert" not in advert_links({"title": "AI Lead", "company": "Acme", "url": ""})

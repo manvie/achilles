@@ -14,6 +14,7 @@ from pathlib import Path
 import streamlit as st
 
 from achilles import db, memory
+from achilles.ui.links import advert_links
 from achilles.profile import extract, review, store
 from achilles.profile.models import Fact, ProposedChange
 from achilles.profile.sources import default_name
@@ -289,9 +290,9 @@ def applications_view() -> None:
     for r in rows:
         with st.container(border=True):
             left, right = st.columns([4, 1.4])
-            left.markdown(f"**[{r['title']}](<{r['url']}>)** · {r['company']} · {r['location'] or ''}  \n"
+            left.markdown(f"**{r['title']}** · {r['company']} · {r['location'] or ''}  \n"
                           f"{r['verdict'] or 'not carded'}"
-                          + (f" · {r['score']:.0f}/100" if r["score"] is not None else ""))
+                          + (f" · {r['score']:.0f}/100" if r["score"] is not None else "") + f" · {advert_links(r)}")
             stage = right.selectbox("Stage", cards.APPLICATION_STAGES, index=cards.APPLICATION_STAGES.index(r["status"]),
                                     key=f"app-stage{r['fingerprint']}", label_visibility="collapsed")
             if stage != r["status"]:
@@ -347,7 +348,7 @@ def job_card(r: dict, where: str, compact: bool = False) -> None:
         if compact:
             label = verdict or "Not carded yet"
             st.markdown(f"{head}  \n{label}{f' · {score:.0f}/100' if score is not None else ''} · {r['source']} · "
-                        f"first seen {r['first_seen_at']:%d %b} · [advert](<{r['url']}>)")
+                        f"first seen {r['first_seen_at']:%d %b} · {advert_links(r)}")
         else:
             VERDICT_STYLE.get(verdict, st.info)(f"**{verdict}** · {score:.0f}/100 · {head}")
         if c:
@@ -408,7 +409,7 @@ def card_details(r: dict, c: dict, line: str) -> None:
         st.markdown("**Culture, in the advert's words** " + "; ".join(f"“{q}”" for q in c["culture_signals"]))
     if c.get("red_flags"):
         st.markdown("**Possible red flags** " + "; ".join(f"“{q}”" for q in c["red_flags"]))
-    st.markdown(f"[Open the advert](<{r['url']}>)")
+    st.markdown(advert_links(r))
 
 
 VERDICT_STYLE = {"Apply": st.success, "Apply (stretch)": st.warning, "Skip": st.error}
