@@ -24,7 +24,7 @@ def seeded(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", DB_URL)
     with psycopg.connect(DB_URL) as c:
         with c.cursor() as cur:
-            cur.execute("DROP TABLE IF EXISTS schema_version, scout_proposals, config_overrides, events, lessons, profile_meta, profile_changes, "
+            cur.execute("DROP TABLE IF EXISTS schema_version, scout_requests, scout_proposals, config_overrides, events, lessons, profile_meta, profile_changes, "
                         "profile_sources, facts, fact_history, jobs, runs, matches, letters CASCADE")
             cur.execute(memory.SCHEMA)
             cur.execute(store.SCHEMA)
@@ -213,3 +213,28 @@ def test_scout_suggestions_can_be_approved_and_switched_off(seeded):
     assert not at.exception, at.exception
     with psycopg.connect(DB_URL) as c:
         assert overrides.active(c) == []
+
+
+def test_suggest_a_lead_and_find_more_like_this(seeded, monkeypatch):
+    from achilles.scout import requests
+
+    at = _carded_app(monkeypatch)
+    next(b for b in at.button if b.key and b.key.startswith("fb-more-top-")).click().run()
+    assert not at.exception, at.exception
+
+    at.radio(key="main-view").set_value("Scout's suggestions").run()
+    assert not at.exception, at.exception
+    at.text_input[0].set_value("fintechs in Amsterdam with ML teams")
+    at.text_input[1].set_value("I like payments")
+    next(b for b in at.button if b.label == "Add to Scout's queue").click().run()
+    assert not at.exception, at.exception
+    with psycopg.connect(DB_URL) as c:
+        texts = [r["text"] for r in requests.queued(c)]
+    assert texts[0].startswith("More like this: ") and texts[1] == "fintechs in Amsterdam with ML teams"
+    assert any("Waiting for Sunday" in m.value and "Amsterdam" in m.value for m in at.markdown)
+
+    next(b for b in at.button if b.label == "Add to Scout's queue").click().run()   # empty form
+    assert any("Type a company" in e.value for e in at.error)
+    next(b for b in at.button if b.label == "Remove").click().run()
+    with psycopg.connect(DB_URL) as c:
+        assert len(requests.queued(c)) == 1

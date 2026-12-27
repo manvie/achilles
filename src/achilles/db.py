@@ -83,9 +83,10 @@ def _schemas() -> list[str]:
     from achilles.profile import store as profile_store
     from achilles.scout import agent as scout_agent
     from achilles.scout import overrides as scout_overrides
+    from achilles.scout import requests as scout_requests
 
     return [SCHEMA, memory.SCHEMA, profile_store.SCHEMA, match.SCHEMA, letters.SCHEMA, cards.SCHEMA,
-            scout_overrides.SCHEMA, scout_agent.SCHEMA]
+            scout_overrides.SCHEMA, scout_agent.SCHEMA, scout_requests.SCHEMA]
 
 
 def schema_version() -> str:

@@ -149,17 +149,18 @@ Every Sunday, Scout looks for what the daily run is missing: company boards wort
 titles worth searching and cities worth adding. It runs as a LangGraph graph:
 
 ```
-gather -> plan -> investigate -> verify -> judge -> propose -> reflect
- code     Haiku    Haiku+tools    code     Sonnet    table     Haiku
+gather -> expand -> plan -> investigate -> verify -> judge -> propose -> reflect
+ code     Haiku     Haiku    Haiku+tools    code     Sonnet    table     Haiku
 ```
 
 | Step | What happens |
 |---|---|
 | gather | Signals from the data: jobs the user liked, applied to or rejected (with reasons), companies that keep appearing in alert emails, good matches from companies whose board isn't watched, thin cities |
-| plan | Haiku picks at most 8 leads, skipping anything researched in the last 8 weeks or rejected before |
+| expand | Your own leads (typed ideas, "More like this" on a job) become concrete leads: a named company, title or city stays one lead, a broad idea becomes up to 3 |
+| plan | Haiku picks at most 8 leads of its own, different from yours, skipping anything researched in the last 8 weeks or rejected before |
 | investigate | Haiku works each lead in at most 4 steps, choosing one tool per step |
 | verify | Code checks every suggestion: its quote must be on a page a tool returned, a company's board must have been checked live and have relevant roles, a role or city must be new |
-| judge | One Sonnet call ranks the survivors against the profile, feedback and lessons; at most 10 kept |
+| judge | One Sonnet call ranks the survivors against the profile, feedback and lessons; at most 10 of Scout's own kept, and every verified lead of yours kept too |
 | propose | Stored for a decision in the Main tab (*Scout's suggestions*) |
 | reflect | Proposes lessons from the week's feedback; they take effect only once approved |
 
@@ -168,7 +169,14 @@ Tools: `web_search` and `fetch_page` (Tavily; LinkedIn excluded and refused), `f
 boards and fetches them live), `check_sponsor` (UK and NL registers; "unknown" is never "no"),
 and `my_history` (what the database already knows about a company).
 
-Limits per run: 40 searches, 25 page reads, $0.40 of model spend (a typical run is about $0.15).
+**Your leads.** Type an idea in *Suggest a lead* (a company, a job title, a city, or something broad
+like "fintechs in Amsterdam with ML teams"), or press *More like this* on a job. They wait in a queue
+and are researched first in the next weekly run, with their own budget (5 searches, 3 pages and $0.02
+each, up to 20 per run, the rest carried over), so they never push out Scout's own 8 leads. Every
+lead gets an answer: suggested, with the suggestion to approve, or dropped, with the reason.
+
+Limits per run: 40 searches, 25 page reads, $0.40 of model spend for Scout's own leads (a typical run
+is about $0.15), plus your leads' budget.
 Approved changes are stored as overrides on top of `config/*.yaml`, used by the daily run from
 the next morning, and can be switched off again. Rejection reasons are logged and shown to the
 next week's planner.
@@ -178,6 +186,8 @@ achilles scout run          # run now
 achilles scout list         # suggestions waiting, and changes in use
 achilles scout approve 3    # or: reject 4 --reason "not my kind of company"
 achilles scout undo 2       # stop using an approved change
+achilles scout suggest "Revolut" --why "a friend says they hire ML people"
+achilles scout leads        # your leads: waiting, and the answers from past runs
 ```
 
 ## Optional sources

@@ -134,7 +134,7 @@ needs_db = pytest.mark.skipif(not DB_URL, reason="set ACHILLES_TEST_DATABASE_URL
 def conn():
     c = psycopg.connect(DB_URL)
     with c.cursor() as cur:
-        cur.execute("DROP TABLE IF EXISTS schema_version, scout_proposals, config_overrides, events, lessons, profile_meta, profile_changes, profile_sources, "
+        cur.execute("DROP TABLE IF EXISTS schema_version, scout_requests, scout_proposals, config_overrides, events, lessons, profile_meta, profile_changes, profile_sources, "
                     "facts, fact_history, matches, letters CASCADE")
         for schema in (memory.SCHEMA, store.SCHEMA, match.SCHEMA, letters.SCHEMA):
             cur.execute(schema)

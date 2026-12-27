@@ -5,6 +5,7 @@ plays Tavily and a Greenhouse board. Nothing leaves the machine.
 """
 
 import json
+import re
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,8 +19,8 @@ from achilles.config import SearchConfig
 from achilles.llm import Usage
 from achilles.models import Job
 from achilles.profile import review, store
-from achilles.scout import agent, overrides, signals
-from achilles.scout.agent import Judgement, Plan, Ranked, Step, Suggestion
+from achilles.scout import agent, overrides, requests, signals
+from achilles.scout.agent import Expansion, Judgement, Plan, Ranked, RequestLeads, Step, Suggestion
 from achilles.scout.tools import Budget, Tools, blocked
 from achilles.sponsors import Register
 
@@ -199,7 +200,7 @@ def script(company_suggestion: Suggestion) -> dict:
 def conn(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", DB_URL)
     with psycopg.connect(DB_URL) as c, c.cursor() as cur:
-        cur.execute("DROP TABLE IF EXISTS schema_version, scout_proposals, config_overrides, events, lessons, "
+        cur.execute("DROP TABLE IF EXISTS schema_version, scout_requests, scout_proposals, config_overrides, events, lessons, "
                     "profile_meta, profile_changes, profile_sources, facts, fact_history, matches, letters, jobs, "
                     "runs, card_batches CASCADE")
     c = db.connect()
@@ -332,3 +333,110 @@ def test_a_failed_judge_keeps_the_verified_suggestions(conn, monkeypatch):
     stats = agent.run(conn, ScriptedLLM(s), store.load_profile(conn), tavily_key="test-key", http=http(),
                       registers=registers())
     assert stats["proposed"] == 1 and "model unavailable" in stats["judge_error"]
+
+
+# ---- her own leads ---------------------------------------------------------------------------
+
+@needs_db
+def test_leads_queue_add_dedupe_and_remove(conn):
+    rid, created = requests.add(conn, "  Revolut  ", "a friend says they hire ML people")
+    assert created and requests.queued(conn)[0]["text"] == "Revolut"
+    with conn.cursor() as cur:
+        cur.execute("SELECT fingerprint FROM jobs LIMIT 1")
+        fp = cur.fetchone()[0]
+    a, new_a = requests.more_like_this(conn, fp)
+    b, new_b = requests.more_like_this(conn, fp)       # the same job twice keeps one entry
+    assert new_a and not new_b and a == b
+    assert requests.queued(conn)[1]["text"].startswith("More like this: ML Engineer")
+    requests.remove(conn, rid)
+    assert [r["id"] for r in requests.queued(conn)] == [a]
+    with pytest.raises(ValueError):
+        requests.add(conn, "   ")
+
+
+def test_her_leads_are_never_cut_by_the_top_ten():
+    own = [{"lead": {"origin": "scout"}, "s": {"t": i}, "rationale": ""} for i in range(12)]
+    hers = [{"lead": {"origin": "user"}, "s": {"t": 100 + i}} for i in range(3)]
+    kept = agent.Scout._keep(own + hers[:1], own + hers)     # the judge only ranked one of hers
+    assert sum(k["lead"]["origin"] == "scout" for k in kept) == agent.MAX_PROPOSALS
+    assert sum(k["lead"]["origin"] == "user" for k in kept) == 3
+    assert [k["rank"] for k in kept[:3]] == [1, 2, 3] and kept[-1]["rank"] is None
+
+
+def user_script() -> dict:
+    s = script(wise_suggestion())
+    s[Expansion] = [lambda prompt: Expansion(items=[
+        RequestLeads(request_id=int(re.search(r"\[(\d+)\] Wise", prompt).group(1)),
+                     leads=[agent.Lead(kind="company", subject="Wise", country="gb", why="she named it")]),
+        RequestLeads(request_id=int(re.search(r"\[(\d+)\] a smaller", prompt).group(1)),
+                     leads=[agent.Lead(kind="city", subject="Leeds", country="gb", why="matches her idea")]),
+    ])]
+    # Haiku's own plan repeats Wise (must be skipped) and adds a role
+    s[Plan] = [lambda prompt: (
+        "Already being researched this week because she asked" in prompt and "company: Wise" in prompt
+    ) and Plan(leads=[agent.Lead(kind="company", subject="Wise", why="alerts"),
+                      agent.Lead(kind="role", subject="Decision scientist", why="close to likes")])]
+    s[Step] = [
+        # her lead 1: Wise -> suggest
+        Step(thought="find their careers page", action="web_search", arg="Wise careers machine learning"),
+        Step(thought="read it", action="fetch_page", arg=CAREERS),
+        Step(thought="check the board", action="find_board", arg="greenhouse wise", arg2="Wise"),
+        Step(thought="good board", action="suggest", suggestion=wise_suggestion()),
+        # her lead 2: Leeds -> drop
+        Step(thought="too few relevant jobs in Leeds", action="drop"),
+        # Scout's own role lead -> suggestion with an invented quote (fact-check fails)
+        Step(thought="look for evidence", action="web_search", arg="decision scientist jobs London"),
+        Step(thought="suggest", action="suggest", suggestion=Suggestion(
+            title="Search for decision scientist roles", role="decision scientist", reason="close",
+            evidence_url=NEWS, evidence_quote="decision scientist roles are booming across London")),
+    ]
+    s[Judgement] = [Judgement(ranked=[Ranked(id=0, keep=False, rationale="Fine, but similar to Monzo.")])]
+    return s
+
+
+@needs_db
+def test_her_leads_go_first_with_their_own_budget_and_always_get_an_answer(conn, monkeypatch):
+    no_reflection(monkeypatch)
+    wise, _ = requests.add(conn, "Wise")
+    idea, _ = requests.add(conn, "a smaller UK city with ML jobs", "I'd move for the right team")
+    conn.commit()
+    llm = ScriptedLLM(user_script())
+    stats = agent.run(conn, llm, store.load_profile(conn), tavily_key="test-key", http=http(), registers=registers())
+    assert [c[0] for c in llm.calls[:3]] == ["Expansion", "Plan", "Step"]        # hers are expanded first
+    assert stats["your_leads"] == 2 and stats["leads"] == 1                      # Scout's duplicate Wise skipped
+    assert stats["proposed_from_your_leads"] == 1 and stats["your_leads_answered"] == 2
+
+    [p] = agent.proposals(conn)          # kept although the judge said keep=False: it's hers
+    assert p["origin"] == "user" and p["request_text"] == "Wise" and p["rationale"].startswith("Fine")
+    status = {r["id"]: r for r in requests.listing(conn)}
+    assert status[wise]["status"] == "suggested" and status[wise]["proposal_ids"] == [p["id"]]
+    assert status[idea]["status"] == "dropped" and "Leeds: dropped: too few relevant jobs" in status[idea]["outcome"]
+    assert requests.queued(conn) == []
+    assert memory.seen(conn, "scout.lead_suggested", str(wise))
+
+
+@needs_db
+def test_her_leads_add_budget_on_top_of_scouts(conn):
+    for t in ("Wise", "Monzo"):
+        requests.add(conn, t)
+    llm = ScriptedLLM({Expansion: [lambda prompt: Expansion(items=[
+        RequestLeads(request_id=int(m), leads=[agent.Lead(kind="company", subject=f"Co {m}", why="asked")])
+        for m in re.findall(r"\[(\d+)\]", prompt)])]})
+    scout = agent.Scout(conn, llm, store.load_profile(conn), tavily_key="test-key", http=http(),
+                        registers=registers())
+    out = scout.expand({})
+    assert len(out["user_leads"]) == 2
+    assert scout.tools.budget.searches == 40 + 2 * agent.PER_USER_LEAD["searches"]
+    assert round(scout.max_cost, 2) == round(agent.MAX_COST_USD + 2 * agent.PER_USER_LEAD["cost_usd"], 2)
+
+
+@needs_db
+def test_an_idea_that_cant_become_a_lead_gets_a_clear_answer(conn, monkeypatch):
+    no_reflection(monkeypatch)
+    rid, _ = requests.add(conn, "something vague")
+    conn.commit()
+    llm = ScriptedLLM({Expansion: [Expansion(items=[RequestLeads(request_id=rid, leads=[])])],
+                       Plan: [Plan(leads=[])]})
+    agent.run(conn, llm, store.load_profile(conn), tavily_key="test-key", http=http(), registers=registers())
+    [r] = requests.listing(conn)
+    assert r["status"] == "dropped" and r["outcome"].startswith("Couldn't turn this into")

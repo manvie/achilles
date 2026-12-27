@@ -56,6 +56,12 @@ def main(argv: list[str] | None = None) -> None:
         sv.add_argument("--reason", default="")
     so = scs.add_parser("undo", help="stop using an approved change (by its change id from `scout list`)")
     so.add_argument("id", type=int)
+    sg = scs.add_parser("suggest", help="queue a lead of yours for the next run (company, title, city or idea)")
+    sg.add_argument("text")
+    sg.add_argument("--why", default="")
+    scs.add_parser("leads", help="your leads: waiting, and the answers from past runs")
+    sx = scs.add_parser("remove", help="take a waiting lead out of the queue (by its id from `scout leads`)")
+    sx.add_argument("id", type=int)
 
     pr = sub.add_parser("profile", help="PB: build and review the candidate profile")
     ps = pr.add_subparsers(dest="action", required=True)
@@ -162,7 +168,7 @@ def main(argv: list[str] | None = None) -> None:
 
 def _scout(args) -> None:
     from achilles import db
-    from achilles.scout import agent, overrides
+    from achilles.scout import agent, overrides, requests
 
     action = args.action or "run"
     with db.connect() as conn:
@@ -195,6 +201,17 @@ def _scout(args) -> None:
             overrides.switch_off(conn, args.id)
             conn.commit()
             print(f"change {args.id} switched off")
+        elif action == "suggest":
+            rid, _ = requests.add(conn, args.text, args.why)
+            conn.commit()
+            print(f"lead {rid} queued; Scout researches it in the next run, before its own leads")
+        elif action == "leads":
+            for r in requests.listing(conn):
+                print(f"[{r['id']}] {r['status']:<9} {r['text']}" + (f"\n      {r['outcome']}" if r["outcome"] else ""))
+        elif action == "remove":
+            requests.remove(conn, args.id)
+            conn.commit()
+            print(f"lead {args.id} removed")
 
 
 def _profile(args) -> None:

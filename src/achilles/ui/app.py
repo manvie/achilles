@@ -240,51 +240,53 @@ SCOUT_REJECT_REASONS = ["Not my kind of company", "Wrong role or seniority", "Wr
                         "No sponsorship", "Already know about it", "Other"]
 
 
-def scout_view() -> None:
-    from achilles.scout import overrides
+LEAD_STATUS = {"queued": "Waiting for Sunday", "suggested": "Suggested", "dropped": "Dropped"}
 
-    st.caption("Scout researches companies, roles and cities each Sunday. Nothing changes your daily search "
-               "until you approve it.")
+
+def scout_view() -> None:
+    from achilles.scout import overrides, requests
+
+    st.caption("Scout researches companies, roles and cities each Sunday: your leads first, then up to 8 of its "
+               "own. Nothing changes your daily search until you approve it.")
+    suggest_lead_form()
     with conn() as c:
         waiting = scout_agent.proposals(c)
         in_use = overrides.active(c)
+        mine = requests.listing(c)
         last = memory.events(c, kinds=["scout.run"], limit=1)
+    queued = [r for r in mine if r["status"] == "queued"]
+    if mine:
+        with st.expander(f"Your leads ({len(queued)} waiting)" if queued else "Your leads", expanded=bool(queued)):
+            for r in mine:
+                left, right = st.columns([6, 1])
+                origin = "From a job you liked · " if r["source"] == "more_like_this" else ""
+                left.markdown(f"**{LEAD_STATUS[r['status']]}** · {r['text']}  \n"
+                              f"{origin}added {r['created_at']:%d %b}" + (f" · {r['why']}" if r["why"] else ""))
+                if r["outcome"]:
+                    left.caption(r["outcome"])
+                if r["status"] == "queued" and right.button("Remove", key=f"sl-rm-{r['id']}"):
+                    with conn() as c:
+                        requests.remove(c, r["id"])
+                        c.commit()
+                    st.rerun()
     if last:
         s = last[0]["payload"]
-        st.caption(f"Last run {last[0]['at']:%a %d %b %H:%M}: {s.get('leads', 0)} leads researched, "
-                   f"{s.get('searches', 0)} searches, {s.get('proposed', 0)} suggestions, ${s.get('cost_usd', 0):.2f}")
+        st.caption(f"Last run {last[0]['at']:%a %d %b %H:%M}: {s.get('your_leads', 0)} of your leads and "
+                   f"{s.get('leads', 0)} of Scout's researched, {s.get('searches', 0)} searches, "
+                   f"{s.get('proposed', 0)} suggestions, ${s.get('cost_usd', 0):.2f}")
     if not waiting:
         st.info("No suggestions waiting. Scout runs every Sunday morning.")
-    for p in waiting:
-        with st.container(border=True):
-            st.markdown(f"**{p['title']}**  \n{p['reason']}")
-            if p["rationale"]:
-                st.caption(p["rationale"])
-            facts = p["facts"] or {}
-            bits = []
-            if "roles" in facts:
-                bits.append(f"{facts['relevant']} of {facts['roles']} open roles fit your titles, "
-                            f"{facts['in_her_cities']} in your cities")
-            for country, status in (facts.get("sponsor") or {}).items():
-                bits.append(f"sponsor register ({country}): {status}")
-            if bits:
-                st.markdown(" · ".join(bits))
-            if facts.get("examples"):
-                st.caption("e.g. " + "; ".join(facts["examples"]))
-            st.markdown(f"> “{p['evidence_quote']}”  \n[Source](<{p['evidence_url']}>)")
-            a, b, _ = st.columns([1, 1.4, 3])
-            if a.button("Approve", key=f"sc-ok-{p['id']}", type="primary"):
-                with conn() as c:
-                    scout_agent.decide(c, p["id"], True)
-                st.toast("Added to your daily search from tomorrow.")
-                st.rerun()
-            with b.popover("Reject"):
-                why = st.radio("Why?", SCOUT_REJECT_REASONS, key=f"sc-why-{p['id']}")
-                note = st.text_input("Anything else? (optional)", key=f"sc-note-{p['id']}")
-                if st.button("Reject suggestion", key=f"sc-no-{p['id']}"):
-                    with conn() as c:
-                        scout_agent.decide(c, p["id"], False, f"{why}: {note}" if note else why)
-                    st.rerun()
+    yours = [p for p in waiting if p.get("origin") == "user"]
+    found = [p for p in waiting if p.get("origin") != "user"]
+    if yours:
+        st.markdown("##### From your leads")
+        for p in yours:
+            proposal_card(p)
+    if found:
+        if yours:
+            st.markdown("##### Scout found")
+        for p in found:
+            proposal_card(p)
     if in_use:
         with st.expander(f"Changes in use ({len(in_use)})"):
             for o in in_use:
@@ -299,6 +301,58 @@ def scout_view() -> None:
                         overrides.switch_off(c, o["id"])
                         c.commit()
                     st.rerun()
+
+
+def suggest_lead_form() -> None:
+    from achilles.scout import requests
+
+    with st.form("suggest-lead", clear_on_submit=True, border=True):
+        st.markdown("**Suggest a lead**")
+        text = st.text_input("A company, job title, city or idea",
+                             placeholder="e.g. Revolut · Quant Researcher · Dublin · fintechs in Amsterdam with ML teams")
+        why = st.text_input("Why (optional)", placeholder="e.g. a friend says they hire ML people")
+        if st.form_submit_button("Add to Scout's queue"):
+            if not text.strip():
+                st.error("Type a company, job title, city or idea first.")
+            else:
+                with conn() as c:
+                    requests.add(c, text, why)
+                    c.commit()
+                st.toast("Added. Scout researches it on Sunday, before its own leads.")
+
+
+def proposal_card(p: dict) -> None:
+    with st.container(border=True):
+        st.markdown(f"**{p['title']}**  \n{p['reason']}")
+        if p.get("request_text"):
+            st.caption(f"You asked: {p['request_text']}")
+        if p["rationale"]:
+            st.caption(p["rationale"])
+        facts = p["facts"] or {}
+        bits = []
+        if "roles" in facts:
+            bits.append(f"{facts['relevant']} of {facts['roles']} open roles fit your titles, "
+                        f"{facts['in_her_cities']} in your cities")
+        for country, status in (facts.get("sponsor") or {}).items():
+            bits.append(f"sponsor register ({country}): {status}")
+        if bits:
+            st.markdown(" · ".join(bits))
+        if facts.get("examples"):
+            st.caption("e.g. " + "; ".join(facts["examples"]))
+        st.markdown(f"> “{p['evidence_quote']}”  \n[Source](<{p['evidence_url']}>)")
+        a, b, _ = st.columns([1, 1.4, 3])
+        if a.button("Approve", key=f"sc-ok-{p['id']}", type="primary"):
+            with conn() as c:
+                scout_agent.decide(c, p["id"], True)
+            st.toast("Added to your daily search from tomorrow.")
+            st.rerun()
+        with b.popover("Reject"):
+            why = st.radio("Why?", SCOUT_REJECT_REASONS, key=f"sc-why-{p['id']}")
+            note = st.text_input("Anything else? (optional)", key=f"sc-note-{p['id']}")
+            if st.button("Reject suggestion", key=f"sc-no-{p['id']}"):
+                with conn() as c:
+                    scout_agent.decide(c, p["id"], False, f"{why}: {note}" if note else why)
+                st.rerun()
 
 
 def today_view() -> None:
@@ -381,7 +435,7 @@ def feedback_bar(r: dict, where: str) -> None:
     applied = r.get("status") in cards.APPLICATION_STAGES
     state = ("You liked this" if liked else f"Not for me: {r.get('feedback_reason') or 'no reason'}" if disliked
              else r["status"].capitalize() if applied else "")
-    b1, b2, b3, b4, b5 = st.columns([1, 1.4, 1, 1.4, 2.2])
+    b1, b2, b3, b4, b6, b5 = st.columns([1, 1.4, 1, 1.4, 1.5, 1.6])
     if b1.button("Liked" if liked else "Like", key=f"fb-like-{k}", type="primary" if liked else "secondary"):
         with conn() as c:
             cards.give_feedback(c, r["fingerprint"], "clear" if liked else "like")
@@ -407,6 +461,13 @@ def feedback_bar(r: dict, where: str) -> None:
     if b4.button("Write a letter", key=f"fb-cl-{k}"):
         st.session_state.cl_job = r["fingerprint"]
         st.success("Ready in the CL tab.")
+    if b6.button("More like this", key=f"fb-more-{k}", help="Ask Scout to find similar teams at other companies "
+                                                              "in its next weekly run"):
+        from achilles.scout import requests
+        with conn() as c:
+            _, created = requests.more_like_this(c, r["fingerprint"])
+            c.commit()
+        st.toast("Added to Scout's queue for Sunday." if created else "Already in Scout's queue.")
     if state:
         b5.caption(state)
 
