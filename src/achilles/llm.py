@@ -94,8 +94,17 @@ def inline_schema(schema: dict) -> dict:
     return walk(schema)
 
 
+# Models that reject a forced tool call (tool_choice "tool"/"any"). For these the tool is offered
+# with tool_choice "auto" and the prompt asks for it; discovered at run time and remembered.
+NO_FORCED_TOOL: set[str] = set()
+TOOL_NUDGE = "\n\nReply only by calling the submit tool, with every required field filled in."
+
+
 class AnthropicLLM:
-    """Structured output via a forced tool call: the model must fill in the schema.
+    """Structured output via a tool call: the model fills in the schema.
+
+    Most models are forced to call the tool. A few (Sonnet 5.5, for one) refuse forced calls; for
+    those the tool is offered with tool_choice "auto" and the prompt asks for it.
 
     cache_system=True marks the system prompt for prompt caching: when many calls share the same
     long system prompt (instructions plus the evidence bank), later calls read it at a tenth of
@@ -115,16 +124,36 @@ class AnthropicLLM:
                 "input_schema": inline_schema(schema.model_json_schema())}
         sys_value = ([{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
                      if cache_system else system)
-        return {"model": model_for(role), "max_tokens": max_tokens, "system": sys_value, "tools": [tool],
-                "tool_choice": {"type": "tool", "name": "submit"},
-                "messages": [{"role": "user", "content": prompt}]}
+        model = model_for(role)
+        forced = model not in NO_FORCED_TOOL
+        return {"model": model, "max_tokens": max_tokens, "system": sys_value, "tools": [tool],
+                "tool_choice": {"type": "tool", "name": "submit"} if forced else {"type": "auto"},
+                "messages": [{"role": "user", "content": prompt if forced else prompt + TOOL_NUDGE}]}
 
     def structured(self, *, system: str, prompt: str, schema: type[T], role: str = "fast",
                    max_tokens: int = 8000, cache_system: bool = False) -> tuple[T, Usage]:
-        p = self.params(system=system, prompt=prompt, schema=schema, role=role, max_tokens=max_tokens,
-                        cache_system=cache_system)
-        resp = self.client.messages.create(**p)
-        block = next(b for b in resp.content if b.type == "tool_use")
+        import anthropic
+
+        def ask():
+            p = self.params(system=system, prompt=prompt, schema=schema, role=role, max_tokens=max_tokens,
+                            cache_system=cache_system)
+            try:
+                return p, self.client.messages.create(**p)
+            except anthropic.BadRequestError as exc:
+                if "tool_choice" not in str(exc) or p["model"] in NO_FORCED_TOOL:
+                    raise
+                log.info("%s refuses forced tool calls; asking instead", p["model"])
+                NO_FORCED_TOOL.add(p["model"])
+                return ask()
+
+        p, resp = ask()
+        block = next((b for b in resp.content if b.type == "tool_use"), None)
+        if block is None:  # with tool_choice "auto" the model may answer in text: ask once more
+            log.info("%s answered without the tool; asking again", p["model"])
+            p, resp = ask()
+            block = next((b for b in resp.content if b.type == "tool_use"), None)
+            if block is None:
+                raise ValueError(f"{p['model']} did not return a structured answer")
         usage = usage_from(p["model"], resp.usage)
         log.info("llm %s: %d in (+%d cached) / %d out tokens, $%.4f", p["model"], usage.input_tokens,
                  usage.cache_read, usage.output_tokens, usage.cost_usd)

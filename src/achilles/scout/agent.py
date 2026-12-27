@@ -313,8 +313,13 @@ class Scout:
             for i, c in enumerate(cands))
         system = JUDGE_SYSTEM.format(profile=self.profile_block, lessons=self.lessons)
         signals_text = signals.as_text(state["signals"])
-        verdict = self._ask(system, f"Her signals:\n{signals_text}\n\nCandidates:\n{listing}", Judgement,
-                            role="smart", max_tokens=1500)
+        try:
+            verdict = self._ask(system, f"Her signals:\n{signals_text}\n\nCandidates:\n{listing}", Judgement,
+                                role="smart", max_tokens=1500)
+        except Exception as exc:  # noqa: BLE001 - a failed judge must not throw away the week's research
+            log.warning("scout judge failed (%s); keeping the verified suggestions unranked", exc)
+            return {"kept": [{**c, "rationale": "", "rank": i + 1} for i, c in enumerate(cands[:MAX_PROPOSALS])],
+                    "stats": {"judge_error": str(exc)[:300]}}
         kept, used = [], set()
         for r in verdict.ranked:
             if r.keep and 0 <= r.id < len(cands) and r.id not in used:

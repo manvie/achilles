@@ -289,3 +289,46 @@ def test_daily_run_uses_approved_changes(conn, monkeypatch):
     overrides.switch_off(conn, oid)
     conn.commit()
     assert "decision scientist" not in overrides.effective_search().queries
+
+
+def test_models_that_refuse_forced_tool_calls_are_asked_instead(monkeypatch):
+    """Sonnet 5.5 rejects tool_choice "tool"; the wrapper retries with "auto" and remembers."""
+    import anthropic
+
+    from achilles import llm as llm_mod
+
+    monkeypatch.setattr(llm_mod, "NO_FORCED_TOOL", set())
+    seen = []
+
+    class Messages:
+        def create(self, **p):
+            seen.append((p["tool_choice"]["type"], p["messages"][0]["content"].endswith(llm_mod.TOOL_NUDGE)))
+            if p["tool_choice"]["type"] == "tool":
+                raise anthropic.BadRequestError(
+                    "tool_choice: type \"tool\" and \"any\" are not supported for this model",
+                    response=httpx.Response(400, request=httpx.Request("POST", "https://api.anthropic.com")),
+                    body=None)
+            block = type("B", (), {"type": "tool_use", "input": {"ranked": []}})()
+            use = type("U", (), {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0,
+                                 "cache_creation_input_tokens": 0})()
+            return type("R", (), {"content": [block], "usage": use})()
+
+    client = llm_mod.AnthropicLLM.__new__(llm_mod.AnthropicLLM)
+    client.client = type("C", (), {"messages": Messages()})()
+    out, _ = client.structured(system="s", prompt="p", schema=Judgement, role="smart")
+    out2, _ = client.structured(system="s", prompt="p", schema=Judgement, role="smart")
+    assert out.ranked == [] and out2.ranked == []
+    assert seen == [("tool", False), ("auto", True), ("auto", True)]      # forced is tried once only
+
+
+@needs_db
+def test_a_failed_judge_keeps_the_verified_suggestions(conn, monkeypatch):
+    no_reflection(monkeypatch)
+    s = script(wise_suggestion())
+
+    def broken(prompt):
+        raise RuntimeError("model unavailable")
+    s[Judgement] = [broken]
+    stats = agent.run(conn, ScriptedLLM(s), store.load_profile(conn), tavily_key="test-key", http=http(),
+                      registers=registers())
+    assert stats["proposed"] == 1 and "model unavailable" in stats["judge_error"]
